@@ -1,0 +1,32 @@
+{
+  "voxel_size_um": 1.0,
+  "crop": null,
+  "peel_mode": "none",
+  "peel_n": 0,
+  "peel_air": false,
+  "peel_class": "all",
+  "peel_max_tier": 0,
+  "workers": 0,
+  "block": 256,
+  "halo": 64,
+  "organ_tau": 0.85,
+  "class_thresholds": [
+    0.75,
+    1.2
+  ],
+  "max_cell_volume": 40000,
+  "max_lumen_radius": 20.0,
+  "seg": {
+    "tau": 0.7,
+    "min_neck": 2.0,
+    "lumen_cap_frac": 0.4,
+    "seed_k": 1.0,
+    "peel": 4
+  },
+  "mask_refine": false,
+  "mask_refine_frac": 0.4,
+  "mask_refine_width": 4.0,
+  "mask_refine_trim": 4.0,
+  "dark_cell_share": 0.2,
+  "drop_dark_cells": false
+}
