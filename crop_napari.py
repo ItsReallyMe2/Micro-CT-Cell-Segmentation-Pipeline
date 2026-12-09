@@ -15,6 +15,7 @@ How to work
   3. Fine adjustment: type numbers in the panel on the right, or pick napari's "select shapes" tool and drag a corner.
   The box is drawn yellow where the current slice lies inside it and grey where it lies outside.
   "Fit to tissue" puts the box around everything brighter than the background, plus a margin - a starting point.
+  "Reset (whole scan)" starts again: the box becomes the whole scan, and the window goes back to the top view.
   4. Ctrl+S (or Save) writes CROP.json (default: SCAN_crop.json beside the scan) and prints the command to run.
      Nothing is copied: the pipeline reads the box from the full scan, and calibrates on the full scan.
   "Save cropped TIFF" also writes the box as a file of its own (for other programs; not needed by the pipeline).
@@ -223,6 +224,13 @@ class CropTool:
         return self.set_box(b)
 
     def reset(self):
+        """Start again: box = whole scan, top view, rectangle tool."""
+        self.v.dims.ndisplay = 2; self.v.dims.order = (0, 1, 2)
+        self.shapes.mode = 'add_rectangle'; self.v.layers.selection.active = self.shapes
+        try:
+            self.v.reset_view()
+        except Exception:
+            pass
         return self.set_box([[0, n] for n in self.shape])
 
     # ---- output ---------------------------------------------------------------------------------------------------
@@ -298,7 +306,7 @@ def main(argv=None):
     first = button('First slice = here', lambda: tool.set_limit(tool.hidden_axis(), 0))
     last = button('Last slice = here', lambda: tool.set_limit(tool.hidden_axis(), 1))
     panel = Container(widgets=[sp for row in spins for sp in row] + [
-        info, first, last, button('Fit to tissue', tool.fit_tissue), button('Whole scan', tool.reset),
+        info, first, last, button('Fit to tissue', tool.fit_tissue), button('Reset (whole scan)', tool.reset),
         button('Save (Ctrl+S)', tool.save), button('Save cropped TIFF', tool.save_tif)])
     v.window.add_dock_widget(panel, area='right', name='crop box')
     v.bind_key('Control-s', lambda viewer: tool.save(), overwrite=True)

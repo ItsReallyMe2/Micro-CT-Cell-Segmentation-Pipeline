@@ -347,6 +347,8 @@ TIFF is memory-mapped, and only every K-th slice is read. All numbers shown are 
 * The box is yellow where the current slice lies inside it and grey where it lies outside.
 * "Fit to tissue" puts the box around everything brighter than the background (Otsu threshold on the overview, specks
   ignored) plus 24 voxels. It is a starting point: a sample tube or holder in view is bright too and will be included.
+* "Reset (whole scan)" starts again: the box becomes the whole scan and the window returns to the top view. The saved
+  file changes only when you save.
 * Ctrl+S or "Save" writes `SCAN_crop.json` beside the scan (`--out` for another place) and prints the command, for
   example `bash run_all.sh SCAN.tif WORKDIR --crop 276:1926,174:822,318:966`. The file can also be passed as the
   CONFIG argument of `run_all.sh`. Opening the tool again starts from the saved box.
