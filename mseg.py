@@ -221,7 +221,7 @@ import json, os, sys, time
 PIPELINE_DEFAULTS = dict(
     crop=None,               # "z0:z1,y0:y1,x0:x1" in voxels of the input stack, or null for the whole stack
     voxel_size_um=1.0,       # UNKNOWN for these scans: set when calibrated; 1.0 means "voxels"
-    # --- peeling of the outer layers (README: "Peeling the outer layers")
+    # --- peeling of the outer layers (REFERENCE.md: "Peeling the outer layers")
     peel_mode='none',        # 'none' | 'layers' (whole cell layers, at export) | 'depth' (cells by depth, at export)
                              #   | 'erode' (tissue eroded before segmentation)
     peel_n=0.0,              # layers: number of cell layers; depth and erode: voxels
