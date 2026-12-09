@@ -46,6 +46,10 @@ To test on a part of the scan: `python s00_calibrate.py --input scan.tif --work 
 | `s03_measure.py` | Geometry of every cell from the stitched labels; cell contacts; cell-layer number counted from the surface. | `cells.csv`, `cell_adjacency.npy` |
 | `s04_export.py` | Whole-volume TIFFs and per-organ MorphoGraphX stacks, optionally without the peeled outer layers. | `labels_full.tif`, `class_map.tif`, `evidence_tier.tif`, `mgx/` or `mgx_<setting>/` |
 | `s05_qc.py` | Report without ground truth: size distributions, seam check, cross-band wall test, pictures. | `qc/` |
+| `s06_organs.py` + `organs_napari.py` | Manual organ selection: you paint a stroke inside each organ on a quarter-resolution overview and name it; strokes are grown into organs and every cell is assigned as a whole. | `organs/organs_manual.csv` |
+| `s07_proofread.py` + `proofread_napari.py` | Manual clean-up of one named organ: export a self-contained package, correct cells in napari or MorphoGraphX, import and score the automatic result against the corrections. | `proofread/<name>/` |
+| `s08_analyze.py` | Cell morphology of one organ package in the organ's own coordinate system (after 3DCellAtlas, adapted to dome-shaped organs). | `proofread/<name>/analysis_*/` |
+| `s09_all_organs.py` | All named organs in one go, from the cleaned labels where they exist: one combined cell table, statistics and comparison figure. | `analysis_all/` |
 
 ## Method
 
@@ -285,3 +289,137 @@ own class in the interior), `bright_share`, `mean_z`, `dark_cell` (dark space re
 * The outermost 4 voxels of every organ receive no seeds; surface cells are grown through this rim and flagged.
   The outermost cell layer is therefore the least reliable one; see "Peeling the outer layers".
 * Input must be an uncompressed or compressed single-channel TIFF stack, isotropic voxels.
+
+## Organs, clean-up, quantification
+
+The intended order of work:
+
+```
+# 1. masks, then mark your organs                                   (environment for run_all.sh: meristem-seg)
+bash run_all.sh SCAN.tif WORK --tight-mask --stop-after-masks
+python organs_napari.py WORK/organs                                 # environment meristem-napari, also for all lines below
+
+# 2. segmentation; every output is organised by your organs
+bash run_all.sh SCAN.tif WORK --tight-mask --organs WORK/organs --mask-signal
+
+# 3. clean-up, one organ at a time (repeat for each organ you want to clean)
+python s07_proofread.py export --work WORK --organ-name SAM
+python proofread_napari.py WORK/proofread/SAM
+python s07_proofread.py import --pkg WORK/proofread/SAM
+
+# 4. quantification of all named organs (cleaned labels where they exist, automatic ones otherwise)
+python s09_all_organs.py --work WORK
+```
+
+The sections below describe each part, and the same steps for a run that is already finished.
+
+`run_all.sh` ends with stage `s05`. The three stages below are run by hand, one organ at a time. The two interactive
+tools need napari (`environment_napari.yml`).
+
+```
+# 1. organs: mark and name them
+python s06_organs.py prepare --work WORK                  # writes the selection kit WORK/organs (copy it to your laptop if needed)
+python organs_napari.py WORK/organs                       # paint strokes, name them, G = grow, Ctrl+S = save
+python s06_organs.py apply --work WORK                    # every cell gets an organ name
+
+# 2. clean-up of one organ
+python s07_proofread.py export --work WORK --organ-name SAM       # package WORK/proofread/SAM (copy it to your laptop if needed)
+python proofread_napari.py WORK/proofread/SAM                     # correct, Ctrl+S = save
+python s07_proofread.py import --pkg WORK/proofread/SAM           # measure corrected cells, score the automatic result
+
+# 3. analysis
+python s08_analyze.py --pkg WORK/proofread/SAM                    # uses the corrected labels if they exist
+```
+
+### Organs first: your organs in every output
+
+The segmentation itself does not depend on organs: all tissue is segmented, and an organ is a name given to each cell
+afterwards. Marking the organs needs only the masks, so it can be done before the long part of the run:
+
+```
+bash run_all.sh SCAN.tif WORK --tight-mask --stop-after-masks      # masks only, then stops
+python organs_napari.py WORK/organs                                 # environment meristem-napari: mark, name, Grow, Save
+bash run_all.sh SCAN.tif WORK --tight-mask --organs WORK/organs     # the same command with --organs: full run
+```
+
+`--mask-signal` makes each organ's signal stack show that organ only (black beyond 3 voxels from its cells). Without it the signal stack is the whole box around the organ, with the neighbouring tissue in it, while the label stack holds only the organ's own cells. `--crop z0:z1,y0:y1,x0:x1` processes a box of the file only.
+
+Give both `run_all.sh` commands the same settings. With `--organs`, column `organ` of `cells.csv` is your organ number,
+`organ_name` its name and `organ_auto` the automatic piece; the MorphoGraphX stacks are written per organ of yours to
+`mgx_organs/` (`organ001_SAM_labels.tif`, ...; none for the organ named `other`), and the QC tables are per organ of
+yours. If the masks differ from the ones the organs were marked on, the run stops and says so.
+
+For a run that is already finished, the same result without segmenting again:
+
+```
+python s06_organs.py prepare --work WORK        # then organs_napari.py WORK/organs
+python s06_organs.py apply --work WORK --write-cells
+python s04_export.py --work WORK --skip-volumes
+python s05_qc.py --work WORK
+```
+
+Without these flags the pipeline uses the automatic pieces, as before.
+
+### Organ selection (`s06`)
+
+The automatic organ numbers of stage `s01` are a geometric split and carry no anatomical meaning. Here you define the
+organs. On a quarter-resolution overview you paint a rough stroke inside each organ (one label number per organ) and give
+it a name; hierarchical names such as `bud_3/sepal` are allowed, and `--organ-name bud_3` later selects everything
+below `bud_3`. Each stroke then expands through the tissue until it meets the others; they meet at the narrowest
+connection between them. Where there is no narrowing, put strokes on both sides close to the intended border. Finally
+every cell is assigned as a whole to the organ at its representative point, so organ borders follow cell outlines.
+Strokes and names are saved in scan coordinates (`strokes.npz`, `names.json`); `apply` can be repeated after a new
+segmentation run of the same scan. Tissue that no stroke can reach stays unassigned.
+
+### Clean-up (`s07`)
+
+A package holds the image, the automatic labels and the maps of one organ plus a margin, so it can be moved between
+computers. `review_list.csv` lists the cells to look at first (dark, oversize, very large, very small, irregular,
+evidence tier 1). In `proofread_napari.py`, pick cells with Shift + click, then:
+
+| key | action | use it for |
+|---|---|---|
+| `M` | merge the picked cells into the first | one cell cut into pieces |
+| `S` | split one cell between two picked points | two cells joined into one |
+| `D` | delete the picked cells | space that is not a cell. Neighbours of a deleted space become surface cells |
+| `X` | exclude / re-include | a real cell that is too uncertain to measure. It stays in place and is left out of the statistics |
+| `U`, `C` | undo, clear picks | |
+| `N`, `P` | next / previous cell on the review list | |
+| `Ctrl+S` | save `labels_corrected.tif`, `edits.json`, `excluded.csv` | |
+
+In MorphoGraphX, load `signal.tif` into Main and `labels_auto.tif` into Work, edit, and save the Work stack as
+`labels_corrected.tif` in the package (or pass any corrected stack with `import --labels FILE`). Label numbers may
+change; unchanged cells are recognised by their voxels.
+
+Your corrections are protected: `export` refuses to write into a package that already holds corrections unless you add `--overwrite`. Excluded cells are stored by position, so they stay excluded when another program renumbers the labels.
+
+`import` writes `cells_corrected.csv` and `accuracy.json`: how many automatic cells were left unchanged, merged with
+others (`over_split`), divided (`under_split`), removed or reshaped by your corrections, plus the variation of
+information (split and merge part) and the adapted Rand error. These are error rates of the automatic result relative
+to your corrections, for that organ.
+
+### Analysis (`s08`)
+
+Directions are defined per cell from the organ: **outward** (through the nearest surface), **towards the tip** (along
+the surface) and **around the axis**. The axis is the mean outward direction of the organ's free surface (its
+`axis_confidence` in `frame.json` is near 0 for a closed, ball-shaped organ and larger for an open dome; pass
+`--axis dz,dy,dx` if the automatic axis is wrong). The surface of an organ includes enclosed air spaces and spaces
+deleted by hand. Per cell: volume, surface area, the three lengths (`len_*`: through the cell centre; `ext_*`: full
+extent), anisotropy (`aniso_*` = each length / sum of the three), layer (`L1`, `L2`, `L3+`), depth, distance from the
+tip. `stats_by_layer.csv` and `stats_by_layer_position.csv` give means with 95 % confidence intervals (geometric means
+for sizes); `maps_section.png`, `profiles.png` and `clusters.png` show them. Cells cut by the package border, oversize
+objects, dark cells and excluded cells are left out and counted in `frame.json`.
+
+### All organs at once (`s09`)
+
+`python s09_all_organs.py --work WORK` goes through every named organ except `other`: it makes the organ's package if
+there is none (an existing package is never overwritten), scores the corrections if the package holds corrected labels,
+and analyses the organ from the corrected labels if they exist, otherwise from the automatic ones. Results in
+`WORK/analysis_all/`: `organs_overview.csv` (per organ: cells, valid cells, which labels were used, what the clean-up
+changed, axis confidence), `cells_all_organs.csv` (every cell with `organ_name`, position in the scan and all measures),
+`stats_by_organ_layer.csv` and `organs_compare.png`. Sizes, layers and neighbour counts do not depend on the organ's
+shape; the three directional lengths do, so read them together with `axis_confidence`. `--use auto` ignores corrections.
+An organ with more than 65,000 cells cannot be packaged and is reported as failed.
+
+Limits: in dense tissue the cell outlines are watershed territories, so lengths and anisotropy there describe
+territories; one organ gives no measure of variation between plants; all sizes are in voxels until `voxel_size_um` is set.

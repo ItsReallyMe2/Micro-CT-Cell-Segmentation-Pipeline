@@ -31,13 +31,19 @@ MAX_LABELS = 60000
 
 
 def _part(args):
-    work, name, idfile, bbox, outdir = args
+    work, name, idfile, bbox, outdir, mask_signal = args
     raw, m, cfg = mseg.raw_view(work); vs = float(cfg['voxel_size_um'])
     ids = np.load(idfile); os.remove(idfile)
     lab = np.asarray(np.load(os.path.join(work, 'labels.npy'), mmap_mode='r')[bbox])
     lut = np.zeros(int(m['n_cells']) + 1, np.uint16); lut[ids] = np.arange(1, len(ids) + 1)
     out = lut[lab]; del lab
     sig = np.asarray(raw[bbox]).astype(np.uint16) * 257
+    if mask_signal is not None:                 # show only this organ: black beyond `mask_signal` voxels from its cells
+        from scipy import ndimage as ndi
+        keep = out > 0
+        if mask_signal > 0:
+            keep = ndi.binary_dilation(keep, iterations=int(mask_signal))
+        sig[~keep] = 0
     meta = dict(spacing=vs, unit='um', axes='ZYX')
     for arr, suffix in ((out, 'labels'), (sig, 'signal')):
         path = os.path.join(outdir, f'{name}_{suffix}.tif')
@@ -51,6 +57,8 @@ def _part(args):
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--work', required=True)
     ap.add_argument('--skip-volumes', action='store_true'); ap.add_argument('--min-cells', type=int, default=20)
+    ap.add_argument('--mask-signal', type=int, nargs='?', const=3, default=None,
+                    help='signal stacks show only the organ itself: black beyond N voxels (default 3) from its cells')
     ap.add_argument('--peel-mode', choices=mseg.PEEL_MODES); ap.add_argument('--peel', type=float)
     ap.add_argument('--peel-air', action=argparse.BooleanOptionalAction, default=None)
     ap.add_argument('--peeled-volume', action='store_true')
@@ -73,6 +81,10 @@ def main():
     nodark = bool(cfg['drop_dark_cells'] if a.drop_dark_cells is None else a.drop_dark_cells)
     tag = mseg.peel_tag(mode, pn, air, pclass, mtier, nodark); outdir = os.path.join(work, 'mgx' + ('_' + tag if tag else ''))
     t = mseg.read_cells(work); n_over = int(t.oversize.sum()); t = t[~t.oversize]      # oversize objects are not exported as cells
+    onames = {}
+    if 'organ_name' in t.columns:               # manual organs (s06 --write-cells): own folder, named stacks, no stack for `other`
+        onames = {int(k): str(v) for k, v in zip(t.organ, t.organ_name) if k and isinstance(v, str) and v}
+        outdir = os.path.join(work, 'mgx_organs' + ('_' + tag if tag else ''))
     if tag:
         if pclass != 'all' and 'wall_class_beneath' not in t:
             raise SystemExit('--peel-class needs the column wall_class_beneath: re-run s01_masks.py and s03_measure.py with this code version')
@@ -86,10 +98,13 @@ def main():
         t = t[keep]
         mseg.log(work, f's04 peel {tag}: {n0 - len(t)} of {n0} cells removed ({by_cls}); output folder {os.path.basename(outdir)}/')
     os.makedirs(outdir, exist_ok=True)
-    tasks = []; rows = []
+    tasks = []; rows = []; n_other = 0; meta = {}
     for organ, g in t.groupby('organ'):
         if organ == 0 or len(g) < a.min_cells:
             continue
+        oname = onames.get(int(organ), '')
+        if oname == 'other' or oname.startswith('other/'):
+            n_other += len(g); continue
         k = int(np.ceil(len(g) / MAX_LABELS))
         if k > 1:                               # split along the longest axis of the organ, whole cells, equal counts
             ext = [g[f'bbox_{ax}1'].max() - g[f'bbox_{ax}0'].min() for ax in 'zyx']; ax = 'zyx'[int(np.argmax(ext))]
@@ -97,19 +112,21 @@ def main():
         else:
             part = pd.Series(0, index=g.index)
         for pi, gp in g.groupby(part):
-            name = f'organ{int(organ):03d}' + (f'_part{int(pi) + 1}' if k > 1 else '')
+            name = f'organ{int(organ):03d}' + ('_' + ''.join(ch if ch.isalnum() or ch in '-_' else '_' for ch in oname) if oname else '') + (f'_part{int(pi) + 1}' if k > 1 else '')
+            meta[name] = (int(organ), oname)
             bbox = tuple(slice(max(int(gp[f'bbox_{ax}0'].min()) - 2, 0), min(int(gp[f'bbox_{ax}1'].max()) + 2, shape[i])) for i, ax in enumerate('zyx'))
             idfile = os.path.join(outdir, name + '_ids.npy'); np.save(idfile, gp.label.values.astype(np.int64))
             gp = gp.copy(); gp.insert(0, 'mgx_label', np.arange(1, len(gp) + 1))
             gp.to_csv(os.path.join(outdir, name + '_cells.csv'), index=False)
-            tasks.append((work, name, idfile, bbox, outdir))
+            tasks.append((work, name, idfile, bbox, outdir, a.mask_signal))
     vox = [int(np.prod([s.stop - s.start for s in tk[3]])) for tk in tasks]
     nw = mseg.n_workers(cfg, 8, max(vox) if vox else 1)
-    mseg.log(work, f's04 export: {len(tasks)} MorphoGraphX stacks ({n_over} oversize objects left out), {nw} workers, voxel size {cfg["voxel_size_um"]} um'
+    mseg.log(work, f's04 export: {len(tasks)} MorphoGraphX stacks in {os.path.basename(outdir)}/ ({n_over} oversize objects left out'
+                   + (f'; manual organs, {n_other} cells of `other` not exported' if onames else '') + f'), {nw} workers, voxel size {cfg["voxel_size_um"]} um'
                    + (' (NOT CALIBRATED: 1.0 means voxel units)' if float(cfg['voxel_size_um']) == 1.0 else ''))
     with ProcessPoolExecutor(nw) as ex:
         for name, n, origin, shp in ex.map(_part, tasks):
-            rows.append(dict(stack=name, n_cells=n, origin_z=origin[0], origin_y=origin[1], origin_x=origin[2], size_z=shp[0], size_y=shp[1], size_x=shp[2]))
+            rows.append(dict(stack=name, organ=meta[name][0], organ_name=meta[name][1], n_cells=n, origin_z=origin[0], origin_y=origin[1], origin_x=origin[2], size_z=shp[0], size_y=shp[1], size_x=shp[2]))
     pd.DataFrame(rows).to_csv(os.path.join(outdir, 'index.csv'), index=False)
     labels = np.load(os.path.join(work, 'labels.npy'), mmap_mode='r')
     if a.peeled_volume and tag:                 # whole-volume labels without the peeled cells (oversize objects removed too)

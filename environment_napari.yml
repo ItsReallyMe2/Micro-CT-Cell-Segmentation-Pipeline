@@ -1,0 +1,19 @@
+# Environment for the two interactive tools (organs_napari.py, proofread_napari.py). Use it on the computer where you
+# sit at the screen; it also runs s06-s08. Package set checked on macOS arm64 (napari 0.10.0, PyQt6 6.12.0); the window
+# itself could not be opened on the test machine (no display), so first start-up is the real test.
+#   conda env create -f environment_napari.yml && conda activate meristem-napari
+name: meristem-napari
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - napari=0.10.0
+  - pyqt6>=6.7          # napari 0.10 needs Qt 6.7 or newer; PyQt5 cannot open its window
+  - magicgui
+  - numpy
+  - scipy
+  - pandas
+  - scikit-image
+  - tifffile
+  - imagecodecs
+  - matplotlib

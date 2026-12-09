@@ -4,7 +4,15 @@
 #   bash run_all.sh SCAN.tif WORKDIR [CONFIG.json] [--peel-mode MODE] [--peel N] [--peel-air]
 #                    [--peel-class CLASS] [--peel-max-tier K] [--tight-mask] [--drop-dark-cells] [--skip-volumes]
 #                    [--tight-mask-level F] [--tight-mask-trim N] [--tight-mask-width W] [--dark-cell-share S]
+#                    [--stop-after-masks] [--organs KITDIR] [--crop z0:z1,y0:y1,x0:x1] [--mask-signal]
 #
+# Part of the scan only (default: whole file):
+#   --crop 1000:1700,130:800,200:900   process only this box (voxels: slices, rows, columns); positions in all outputs
+#                                   are counted from the corner of the box; the calibration still uses the whole file
+# Your own organs (default: automatic geometric pieces):
+#   --stop-after-masks              stop after the masks (minutes) and write WORKDIR/organs for  python organs_napari.py WORKDIR/organs
+#   --organs WORKDIR/organs         same command again with this flag: full run; cell table, MorphoGraphX stacks and QC use
+#                                   the organs you marked (stacks in mgx_organs/, none for the organ named `other`)
 # Peeling of the outer layers (default: none):
 #   --peel-mode layers --peel 2     leave the 2 outermost CELL LAYERS out of the MorphoGraphX stacks (whole cells)
 #   --peel-mode depth  --peel 10    leave out cells whose centre is closer than 10 VOXELS to the surface (whole cells)
@@ -19,11 +27,12 @@
 #   --tight-mask-trim 6             depth (voxels) to which dark voxels are removed at the surface (default 4)
 #   --drop-dark-cells               leave cells flagged dark_cell (dark space, not tissue) out of the exported stacks
 #   --dark-cell-share 0.3           bright share below which a cell reaching the outside is flagged dark_cell (default 0.2)
+# --mask-signal: the MorphoGraphX signal stack of an organ shows only that organ (neighbouring tissue in the box is black).
 # --skip-volumes leaves out the three whole-volume TIFFs (about 6 x the input size).
 set -euo pipefail
-usage() { sed -n '2,22p' "$0"; exit "${1:-0}"; }
+usage() { awk 'NR>1 && /^#/ {print; next} NR>1 {exit}' "$0"; exit "${1:-0}"; }
 EXTRA=()
-POS=(); MODE=""; N=""; AIR=0; SKIP=0; CLS=""; TIER=""; TIGHT=0; NODARK=0
+POS=(); MODE=""; N=""; AIR=0; SKIP=0; CLS=""; TIER=""; TIGHT=0; NODARK=0; STOP=0; ORG=""; MASKSIG=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --peel-mode) [ $# -ge 2 ] || usage 2; MODE="$2"; shift 2 ;;
@@ -33,8 +42,11 @@ while [ $# -gt 0 ]; do
         --peel-max-tier) [ $# -ge 2 ] || usage 2; TIER="$2"; shift 2 ;;
         --skip-volumes) SKIP=1; shift ;;
         --tight-mask)      TIGHT=1; shift ;;
-        --tight-mask-level|--tight-mask-trim|--tight-mask-width|--dark-cell-share) [ $# -ge 2 ] || usage 2; EXTRA+=("$1" "$2"); shift 2 ;;
+        --tight-mask-level|--tight-mask-trim|--tight-mask-width|--dark-cell-share|--crop) [ $# -ge 2 ] || usage 2; EXTRA+=("$1" "$2"); shift 2 ;;
         --drop-dark-cells) NODARK=1; shift ;;
+        --stop-after-masks) STOP=1; shift ;;
+        --mask-signal) MASKSIG=1; shift ;;
+        --organs)    [ $# -ge 2 ] || usage 2; ORG="$2"; shift 2 ;;
         -h|--help)   usage 0 ;;
         --*)         echo "unknown option: $1" >&2; usage 2 ;;
         *)           POS+=("$1"); shift ;;
@@ -44,6 +56,8 @@ if [ ${#POS[@]} -lt 2 ] || [ ${#POS[@]} -gt 3 ]; then usage 2; fi
 INPUT="${POS[0]}"; WORK="${POS[1]}"; CONFIG=""
 if [ ${#POS[@]} -eq 3 ]; then CONFIG="${POS[2]}"; fi
 DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ "$STOP" = 1 ] && [ -n "$ORG" ]; then echo "use --stop-after-masks first, mark the organs, then run again with --organs" >&2; exit 2; fi
+if [ -n "$ORG" ] && [ ! -f "$ORG/strokes.npz" ]; then echo "no saved strokes in $ORG: mark the organs first (python organs_napari.py $ORG, Save)" >&2; exit 2; fi
 
 A0=(--input "$INPUT" --work "$WORK")
 if [ -n "$CONFIG" ]; then A0+=(--config "$CONFIG"); fi
@@ -57,13 +71,21 @@ if [ "$NODARK" = 1 ]; then A0+=(--drop-dark-cells); fi
 if [ ${#EXTRA[@]} -gt 0 ]; then A0+=("${EXTRA[@]}"); fi
 python "$DIR/s00_calibrate.py" "${A0[@]}"
 python "$DIR/s01_masks.py" --work "$WORK"
+if [ "$STOP" = 1 ]; then
+    python "$DIR/s06_organs.py" prepare --work "$WORK"
+    echo "stopped after the masks. Mark the organs:  python $DIR/organs_napari.py $WORK/organs"
+    echo "then repeat this command with  --organs $WORK/organs  in place of  --stop-after-masks"
+    exit 0
+fi
 # erode + air (from the command line or the config file) needs a first, standard segmentation to find the air spaces
 TWO_PASS=$(python -c "import json,sys; c=json.load(open(sys.argv[1])); print(int(c.get('peel_mode')=='erode' and bool(c.get('peel_air'))))" "$WORK/config_used.json")
 if [ "$TWO_PASS" = 1 ]; then python "$DIR/s02_segment.py" --work "$WORK" --first-pass; fi
 python "$DIR/s02_segment.py" --work "$WORK"
 python "$DIR/s03_measure.py" --work "$WORK"
+if [ -n "$ORG" ]; then python "$DIR/s06_organs.py" apply --work "$WORK" --kit "$ORG" --write-cells; fi
 A4=(--work "$WORK")
 if [ "$SKIP" = 1 ]; then A4+=(--skip-volumes); fi
+if [ "$MASKSIG" = 1 ]; then A4+=(--mask-signal); fi
 python "$DIR/s04_export.py" "${A4[@]}"
 python "$DIR/s05_qc.py" --work "$WORK"
 echo "done: results in $WORK (see log.txt, cells.csv, mgx*/, qc/)"
