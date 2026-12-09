@@ -25,7 +25,7 @@ import argparse, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np, pandas as pd, tifffile
 from concurrent.futures import ProcessPoolExecutor
-import mseg
+import mseg, mregion
 
 MAX_LABELS = 60000
 
@@ -37,7 +37,7 @@ def _part(args):
     lab = np.asarray(np.load(os.path.join(work, 'labels.npy'), mmap_mode='r')[bbox])
     lut = np.zeros(int(m['n_cells']) + 1, np.uint16); lut[ids] = np.arange(1, len(ids) + 1)
     out = lut[lab]; del lab
-    sig = np.asarray(raw[bbox]).astype(np.uint16) * 257
+    sig = mregion.signal16(raw[bbox])
     if mask_signal is not None:                 # show only this organ: black beyond `mask_signal` voxels from its cells
         from scipy import ndimage as ndi
         keep = out > 0

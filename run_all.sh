@@ -5,6 +5,7 @@
 #                    [--peel-class CLASS] [--peel-max-tier K] [--tight-mask] [--drop-dark-cells] [--skip-volumes]
 #                    [--tight-mask-level F] [--tight-mask-trim N] [--tight-mask-width W] [--dark-cell-share S]
 #                    [--stop-after-masks] [--organs KITDIR] [--crop z0:z1,y0:y1,x0:x1] [--mask-signal]
+#                    [--proofread | --no-proofread]
 #
 # Part of the scan only (default: whole file):
 #   --crop 1000:1700,130:800,200:900   process only this box (voxels: slices, rows, columns); positions in all outputs
@@ -13,6 +14,11 @@
 #   --stop-after-masks              stop after the masks (minutes) and write WORKDIR/organs for  python organs_napari.py WORKDIR/organs
 #   --organs WORKDIR/organs         same command again with this flag: full run; cell table, MorphoGraphX stacks and QC use
 #                                   the organs you marked (stacks in mgx_organs/, none for the organ named `other`)
+# Clean-up packages (default: written for your named organs when --organs is given):
+#   with --organs, the run ends by writing one clean-up package per named organ into WORKDIR/proofread/NAME, ready for
+#   python proofread_napari.py WORKDIR/proofread/NAME ; a package that already holds corrections is left untouched
+#   --proofread                     also without --organs: one package per automatic piece of at least 200 cells
+#   --no-proofread                  write no packages
 # Peeling of the outer layers (default: none):
 #   --peel-mode layers --peel 2     leave the 2 outermost CELL LAYERS out of the MorphoGraphX stacks (whole cells)
 #   --peel-mode depth  --peel 10    leave out cells whose centre is closer than 10 VOXELS to the surface (whole cells)
@@ -32,7 +38,7 @@
 set -euo pipefail
 usage() { awk 'NR>1 && /^#/ {print; next} NR>1 {exit}' "$0"; exit "${1:-0}"; }
 EXTRA=()
-POS=(); MODE=""; N=""; AIR=0; SKIP=0; CLS=""; TIER=""; TIGHT=0; NODARK=0; STOP=0; ORG=""; MASKSIG=0
+POS=(); MODE=""; N=""; AIR=0; SKIP=0; CLS=""; TIER=""; TIGHT=0; NODARK=0; STOP=0; ORG=""; MASKSIG=0; PROOF=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --peel-mode) [ $# -ge 2 ] || usage 2; MODE="$2"; shift 2 ;;
@@ -46,6 +52,8 @@ while [ $# -gt 0 ]; do
         --drop-dark-cells) NODARK=1; shift ;;
         --stop-after-masks) STOP=1; shift ;;
         --mask-signal) MASKSIG=1; shift ;;
+        --proofread)    PROOF=1; shift ;;
+        --no-proofread) PROOF=0; shift ;;
         --organs)    [ $# -ge 2 ] || usage 2; ORG="$2"; shift 2 ;;
         -h|--help)   usage 0 ;;
         --*)         echo "unknown option: $1" >&2; usage 2 ;;
@@ -88,4 +96,12 @@ if [ "$SKIP" = 1 ]; then A4+=(--skip-volumes); fi
 if [ "$MASKSIG" = 1 ]; then A4+=(--mask-signal); fi
 python "$DIR/s04_export.py" "${A4[@]}"
 python "$DIR/s05_qc.py" --work "$WORK"
+if [ -z "$PROOF" ]; then if [ -n "$ORG" ]; then PROOF=1; else PROOF=0; fi; fi
+if [ "$PROOF" = 1 ]; then
+    A7=(--work "$WORK"); if [ -n "$ORG" ]; then A7+=(--kit "$ORG"); fi
+    python "$DIR/s07_proofread.py" export-all "${A7[@]}"
+    echo "clean-up, one organ at a time:"
+    echo "  python $DIR/proofread_napari.py $WORK/proofread/NAME"
+    echo "  python $DIR/s07_proofread.py import --pkg $WORK/proofread/NAME"
+fi
 echo "done: results in $WORK (see log.txt, cells.csv, mgx*/, qc/)"

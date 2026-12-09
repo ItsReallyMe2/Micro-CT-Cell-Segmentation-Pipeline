@@ -7,8 +7,13 @@ s07_proofread.py - manual clean-up of one organ or box.
           save the corrected Work stack as PACKAGE/labels_corrected.tif).
   import  reads the corrected labels, measures the corrected cells and scores the automatic result against them.
 
+  export-all  one package per organ, as run_all.sh does at its end: your named organs if the run has them (all names
+          except `other`), otherwise the automatic pieces with at least --min-cells cells. A package that already
+          holds corrections is left untouched.
+
 Usage:  python s07_proofread.py export --work WORKDIR (--organ-name NAME [--kit KITDIR] | --organ N | --box z0:z1,y0:y1,x0:x1)
                                        [--name PACKAGENAME] [--out DIR] [--pad 6]
+        python s07_proofread.py export-all --work WORKDIR [--kit KITDIR] [--out DIR] [--pad 6] [--min-cells 200]
         python s07_proofread.py import --pkg PACKAGE [--labels corrected_stack.tif]
 Writes (export): PACKAGE/meta.json, signal.tif, labels_auto.tif, maps.npz, cells_auto.csv, review_list.csv
        (import): PACKAGE/cells_corrected.csv, accuracy.json, accuracy_by_class.csv
@@ -69,7 +74,7 @@ def export(a):
                 voxel_size_um=vs, bg_mean=m['bg_mean'], noise_sigma=m['noise_sigma'], n_cells_auto=int(n),
                 settings={**{k: cfg['seg'][k] for k in KEEP}, **{k: cfg[k] for k in KEEP_TOP}})
     json.dump(meta, open(os.path.join(out, 'meta.json'), 'w'), indent=1)
-    sig = np.asarray(raw[box]).astype(np.uint16) * 257
+    sig = mregion.signal16(raw[box])
     mregion.write_tif16(os.path.join(out, 'signal.tif'), sig, vs); mregion.write_tif16(os.path.join(out, 'labels_auto.tif'), lab, vs)
     np.savez_compressed(os.path.join(out, 'maps.npz'), tissue=tissue, region=region, resp=resp.astype(np.float16), bright=bright.astype(np.float16))
     c, E, _ = mregion.measure(lab, mseg.to_z(np.asarray(raw[box]), m), tissue, resp, bright, region, meta)
@@ -82,6 +87,36 @@ def export(a):
             os.remove(os.path.join(out, f))          # a new export starts a new clean-up
     mseg.log(work, f's07 export: {what} -> {out}; box {[ (s.start, s.stop) for s in box ]}, {n} cells in the box, {int(c.in_region.sum())} in the selection, '
                    f'{len(r)} on the review list ({r.reason.str.split(":").str[0].value_counts().to_dict()})')
+
+
+def export_all(a):
+    work = a.work; kit = a.kit or os.path.join(work, 'organs'); p = os.path.join(kit, 'organs_manual.csv')
+    t = mseg.read_cells(work); jobs = []
+    if os.path.exists(p) and 'organ_name' in t:
+        om = pd.read_csv(p).fillna({'organ_name': ''})
+        names = sorted(n for n in set(om.organ_name) if n and n != 'other' and not n.startswith('other/'))
+        jobs = [dict(organ_name=n, organ=None) for n in names]; kind = 'named organs'
+    else:
+        col = 'organ_auto' if 'organ_auto' in t else 'organ'
+        n = t[(t[col] > 0) & ~t.oversize].groupby(col).size()
+        jobs = [dict(organ_name=None, organ=int(k)) for k in n.index[n >= a.min_cells]]; kind = f'automatic pieces with at least {a.min_cells} cells'
+    if not jobs:
+        print(f'export-all: no organs to prepare ({kind})'); return
+    done, kept, failed = [], [], []
+    for j in jobs:
+        b = argparse.Namespace(work=work, kit=a.kit, name=None, out=a.out, pad=a.pad, overwrite=False, box=None, **j)
+        label = j['organ_name'] or f"organ{j['organ']:03d}"
+        try:
+            export(b); done.append(label)
+        except SystemExit as e:                      # one organ that cannot be exported does not stop the others
+            (kept if 'already holds corrections' in str(e) else failed).append((label, str(e).splitlines()[0]))
+    root = a.out or os.path.join(work, 'proofread')
+    print(f'export-all ({kind}): {len(done)} packages written in {root}: {", ".join(done) if done else "-"}')
+    for label, why in kept:
+        print(f'  kept as it is: {label} (holds your corrections; they belong to the segmentation they were made on)')
+    for label, why in failed:
+        print(f'  not prepared: {label}: {why}')
+    mseg.log(work, f's07 export-all ({kind}): written {done}; kept with corrections {[k for k, _ in kept]}; not prepared {failed}')
 
 
 def imp(a):
@@ -122,9 +157,11 @@ def main():
     g = e.add_mutually_exclusive_group(required=True); g.add_argument('--organ-name'); g.add_argument('--organ', type=int); g.add_argument('--box')
     e.add_argument('--kit'); e.add_argument('--name'); e.add_argument('--out'); e.add_argument('--pad', type=int, default=6)
     e.add_argument('--overwrite', action='store_true', help='replace a package that already holds corrections (they are deleted)')
+    x = sub.add_parser('export-all'); x.add_argument('--work', required=True); x.add_argument('--kit'); x.add_argument('--out')
+    x.add_argument('--pad', type=int, default=6); x.add_argument('--min-cells', type=int, default=200)
     i = sub.add_parser('import'); i.add_argument('--pkg', required=True); i.add_argument('--labels')
     a = ap.parse_args()
-    export(a) if a.cmd == 'export' else imp(a)
+    dict(export=export, imp=imp, **{'export-all': export_all, 'import': imp})[a.cmd](a)
 
 
 if __name__ == '__main__':

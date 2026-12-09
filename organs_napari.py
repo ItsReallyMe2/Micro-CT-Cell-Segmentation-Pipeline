@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """
-organs_napari.py - mark organs by hand on a quarter-resolution overview (needs napari:  pip install "napari[all]").
+organs_napari.py - mark organs by hand on a quarter-resolution overview (environment.yml).
 
     python organs_napari.py KITDIR          (KITDIR from:  python s06_organs.py prepare --work WORKDIR)
 

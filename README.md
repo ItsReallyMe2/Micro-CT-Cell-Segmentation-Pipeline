@@ -7,7 +7,7 @@ a per-cell table, and 16-bit label stacks for MorphoGraphX. No neural network an
 
 ```
 conda env create -f environment.yml
-conda activate meristem-seg
+conda activate meristem
 bash run_all.sh /data/scan.tif /data/work_scan         # optional third argument: a config .json
 bash run_all.sh /data/scan.tif /data/work_scan --peel-mode layers --peel 2    # optional: peel the outer layers (see below)
 bash run_all.sh /data/scan.tif /data/work_scan --tight-mask --peel-mode erode --peel 5 --drop-dark-cells   # optional flags combine
@@ -295,18 +295,18 @@ own class in the interior), `bright_share`, `mean_z`, `dark_cell` (dark space re
 The intended order of work:
 
 ```
-# 0. optional: choose the part of the scan to process by dragging a box (environment meristem-napari)
+# 0. optional: choose the part of the scan to process by dragging a box
 python crop_napari.py SCAN.tif                                      # Ctrl+S prints the --crop option for the lines below
 
-# 1. masks, then mark your organs                                   (environment for run_all.sh: meristem-seg)
+# 1. masks, then mark your organs
 bash run_all.sh SCAN.tif WORK --tight-mask --stop-after-masks
-python organs_napari.py WORK/organs                                 # environment meristem-napari, also for all lines below
+python organs_napari.py WORK/organs
 
 # 2. segmentation; every output is organised by your organs
 bash run_all.sh SCAN.tif WORK --tight-mask --organs WORK/organs --mask-signal
 
 # 3. clean-up, one organ at a time (repeat for each organ you want to clean)
-python s07_proofread.py export --work WORK --organ-name SAM
+#    step 2 has already written one package per named organ into WORK/proofread/
 python proofread_napari.py WORK/proofread/SAM
 python s07_proofread.py import --pkg WORK/proofread/SAM
 
@@ -316,8 +316,13 @@ python s09_all_organs.py --work WORK
 
 The sections below describe each part, and the same steps for a run that is already finished.
 
-`run_all.sh` ends with stage `s05`. The three stages below are run by hand, one organ at a time. The two interactive
-tools need napari (`environment_napari.yml`).
+With `--organs`, `run_all.sh` ends by writing one clean-up package per named organ (all names except `other`) into
+`WORK/proofread/NAME`. A package that already holds your corrections is left untouched. `--proofread` does the same
+for the automatic pieces (at least 200 cells) in a run without `--organs`; `--no-proofread` writes no packages.
+`python s07_proofread.py export-all --work WORK` does this step on its own, for a run that is already finished.
+
+The stages below can also be run by hand, one organ at a time. The window tools use napari, which is part of the
+same environment.
 
 ```
 # 1. organs: mark and name them
@@ -367,7 +372,7 @@ afterwards. Marking the organs needs only the masks, so it can be done before th
 
 ```
 bash run_all.sh SCAN.tif WORK --tight-mask --stop-after-masks      # masks only, then stops
-python organs_napari.py WORK/organs                                 # environment meristem-napari: mark, name, Grow, Save
+python organs_napari.py WORK/organs                                 # mark, name, Grow, Save
 bash run_all.sh SCAN.tif WORK --tight-mask --organs WORK/organs     # the same command with --organs: full run
 ```
 
@@ -404,7 +409,12 @@ segmentation run of the same scan. Tissue that no stroke can reach stays unassig
 
 A package holds the image, the automatic labels and the maps of one organ plus a margin, so it can be moved between
 computers. `review_list.csv` lists the cells to look at first (dark, oversize, very large, very small, irregular,
-evidence tier 1). In `proofread_napari.py`, pick cells with Shift + click, then:
+evidence tier 1). The image in a package is the scan at full resolution: every 8-bit value v is stored as v x 257 in
+a 16-bit stack, which is undone exactly by dividing by 257 (scans of another bit depth are refused, not converted).
+
+In `proofread_napari.py`, pick cells with Shift + click (a yellow dot marks each pick), then use the buttons of the
+panel on the right or the keys. Picking and the keys work whichever layer is selected. The panel also shows what is
+picked, the number of cells and corrections, and whether there are unsaved changes.
 
 | key | action | use it for |
 |---|---|---|
@@ -414,6 +424,7 @@ evidence tier 1). In `proofread_napari.py`, pick cells with Shift + click, then:
 | `X` | exclude / re-include | a real cell that is too uncertain to measure. It stays in place and is left out of the statistics |
 | `U`, `C` | undo, clear picks | |
 | `N`, `P` | next / previous cell on the review list | |
+| `O` | show the cells as outlines or filled | |
 | `Ctrl+S` | save `labels_corrected.tif`, `edits.json`, `excluded.csv` | |
 
 In MorphoGraphX, load `signal.tif` into Main and `labels_auto.tif` into Work, edit, and save the Work stack as

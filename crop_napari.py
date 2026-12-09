@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """
-crop_napari.py - choose the part of a scan to process by dragging a box (needs napari: environment_napari.yml).
+crop_napari.py - choose the part of a scan to process by dragging a box (environment.yml).
 
     python crop_napari.py SCAN.tif [--factor K] [--out CROP.json]
 

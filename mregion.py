@@ -22,6 +22,16 @@ import mseg
 MAX_LABELS = 65000          # 16-bit label stacks (MorphoGraphX)
 
 
+def signal16(raw):
+    """Image voxels for a 16-bit signal stack: an 8-bit value v is stored as v * 257 (0..255 -> 0..65535), which keeps
+    every grey value distinct and is undone exactly by // 257. Other bit depths are refused: the same multiplication
+    would wrap their values around."""
+    a = np.asarray(raw)
+    if a.dtype != np.uint8:
+        raise SystemExit(f'signal stacks are written from 8-bit scans only (this scan is {a.dtype}); nothing was written')
+    return a.astype(np.uint16) * 257
+
+
 def write_tif16(path, arr, vs=1.0):
     import tifffile
     tifffile.imwrite(path, np.ascontiguousarray(arr).astype(np.uint16), imagej=True, resolution=(1.0 / vs, 1.0 / vs),

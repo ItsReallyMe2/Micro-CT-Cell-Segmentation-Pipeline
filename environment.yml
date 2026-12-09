@@ -1,8 +1,10 @@
-# Environment for the meristem micro-CT segmentation pipeline (CPU only, no deep-learning packages).
-#   conda env create -f environment.yml && conda activate meristem-seg
-# Versions are the ones the pipeline was tested with (macOS arm64). If a pin does not resolve on your
-# platform, delete the "=version" part of that line; the code does not rely on release-specific features.
-name: meristem-seg
+# One environment for the whole meristem micro-CT pipeline: run_all.sh, every stage script and the three napari
+# tools (crop_napari.py, organs_napari.py, proofread_napari.py). CPU only, no deep-learning packages.
+#   conda env create -f environment.yml && conda activate meristem
+# The pinned versions resolve together on conda-forge for macOS arm64 and Linux x86-64 (checked with a dry-run solve,
+# not by installing). If a pin does not resolve on your platform, delete the "=version" part of that line; the code
+# does not rely on release-specific features.
+name: meristem
 channels:
   - conda-forge
 dependencies:
@@ -15,3 +17,6 @@ dependencies:
   - imagecodecs=2026.3.6
   - matplotlib=3.11.2
   - edt=3.1.2            # fast multi-threaded distance transform; optional (scipy is used if it is missing)
+  - napari=0.10.0        # the window tools
+  - pyqt6>=6.7           # napari 0.10 needs Qt 6.7 or newer; PyQt5 cannot open its window
+  - magicgui
