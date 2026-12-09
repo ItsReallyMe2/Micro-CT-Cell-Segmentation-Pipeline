@@ -295,6 +295,9 @@ own class in the interior), `bright_share`, `mean_z`, `dark_cell` (dark space re
 The intended order of work:
 
 ```
+# 0. optional: choose the part of the scan to process by dragging a box (environment meristem-napari)
+python crop_napari.py SCAN.tif                                      # Ctrl+S prints the --crop option for the lines below
+
 # 1. masks, then mark your organs                                   (environment for run_all.sh: meristem-seg)
 bash run_all.sh SCAN.tif WORK --tight-mask --stop-after-masks
 python organs_napari.py WORK/organs                                 # environment meristem-napari, also for all lines below
@@ -330,6 +333,30 @@ python s07_proofread.py import --pkg WORK/proofread/SAM           # measure corr
 # 3. analysis
 python s08_analyze.py --pkg WORK/proofread/SAM                    # uses the corrected labels if they exist
 ```
+
+### Choosing the crop (`crop_napari.py`)
+
+`python crop_napari.py SCAN.tif` opens the scan as a light overview (every K-th voxel, K chosen so that the longest side
+has about 500 voxels; `--factor K` sets it) and lets you drag the box to process. The file is not loaded: an uncompressed
+TIFF is memory-mapped, and only every K-th slice is read. All numbers shown are voxels of the full scan.
+
+* Drag a rectangle over what you want to keep. It replaces the box in the two directions on screen; the third stays.
+* Third direction: napari's "roll dimensions" button (lower left, or Ctrl+E) shows the scan from the side; drag a
+  rectangle there. Or stay in the top view, move the slider and press "First slice = here" / "Last slice = here".
+* Fine adjustment: the six number fields on the right, or napari's "select shapes" tool and a drag on a corner.
+* The box is yellow where the current slice lies inside it and grey where it lies outside.
+* "Fit to tissue" puts the box around everything brighter than the background (Otsu threshold on the overview, specks
+  ignored) plus 24 voxels. It is a starting point: a sample tube or holder in view is bright too and will be included.
+* Ctrl+S or "Save" writes `SCAN_crop.json` beside the scan (`--out` for another place) and prints the command, for
+  example `bash run_all.sh SCAN.tif WORKDIR --crop 276:1926,174:822,318:966`. The file can also be passed as the
+  CONFIG argument of `run_all.sh`. Opening the tool again starts from the saved box.
+* "Save cropped TIFF" also writes the box as a file of its own, slice by slice. The pipeline does not need it: with
+  `--crop` it reads the box from the full scan and calibrates background and noise on the full scan. A cropped file
+  that holds tissue only has no empty background to calibrate on.
+
+The box is set on the overview, so it is exact to about K voxels by mouse and to the voxel by the number fields.
+Tested without a window only: simulated mouse drags through napari's mouse handling, the buttons and fields, a
+3 GB synthetic scan (opens in about 2 s), compressed and uncompressed TIFF. Not tested: a real window and mouse.
 
 ### Organs first: your organs in every output
 
