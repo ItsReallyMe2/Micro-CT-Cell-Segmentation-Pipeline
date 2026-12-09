@@ -255,7 +255,7 @@ PIPELINE_DEFAULTS = dict(
     organ_min_radius=12.0,   # organ cores need at least this inscribed radius (native voxels)
     # --- confidence class from wall contrast
     resp_sigmas=[1.2, 1.62, 2.187, 2.952, 3.986, 5.381, 7.264, 9.806], resp_k=1.35, resp_window=8.0,
-    class_thresholds=[0.75, 1.2],   # objects-only | transition | walls-resolved (cross-band calibration, see README)
+    class_thresholds=[0.75, 1.2],   # objects-only | transition | walls-resolved (cross-band calibration, see REFERENCE.md)
     # --- blocks
     block=256, halo=64,      # block core and overlap (voxels); halo must exceed ~2 diameters of the largest cell
     workers=0,               # 0 = one per core, reduced automatically if RAM would not suffice

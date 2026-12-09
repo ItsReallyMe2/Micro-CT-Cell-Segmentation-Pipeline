@@ -11,7 +11,7 @@ s04_export.py - deliverable files.
   mgx/organXXX[_partY]_cells.csv    local label -> global label and all measurements
   mgx/index.csv
 
-Peeling at export (modes 'layers' and 'depth', see README): the peel setting comes from the configuration and can be
+Peeling at export (modes 'layers' and 'depth', see REFERENCE.md): the peel setting comes from the configuration and can be
 overridden here, so different settings can be exported from one segmentation. Peeled stacks go to their own folder
 mgx_<setting>/ (e.g. mgx_layers2_air/); cells.csv and the whole-volume TIFFs always hold all cells.
 --peeled-volume also writes labels_<setting>.tif, the whole-volume label TIFF without the peeled cells.
