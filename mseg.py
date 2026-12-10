@@ -266,10 +266,8 @@ PIPELINE_DEFAULTS = dict(
     max_cell_volume=40000,   # voxels (~35^3); larger objects are not single cells (mostly enclosed air spaces) -> flagged oversize
     max_lumen_radius=20.0,   # voxels; a wider lumen is an air cavity, not a cell -> flagged oversize
     surface_area=True,
-    # --- optional: Cellpose cells in place of the classical ones (s02b_cellpose.py)
-    cellpose='none',         # 'none' | 'dense' (objects_only tissue) | 'unresolved' (+ transition) | 'all'
-    cp_mode='replace',       # 'replace': Cellpose cells take the place of classical ones | 'validate': the classical cells stay
-                             #   and each one is scored against the Cellpose cells (column cp_agreement)
+    # --- optional second opinion (s02b_validate.py): cells are scored against Cellpose or another tool's labels
+    validate='none',         # 'none' | 'unresolved' (objects_only + transition tissue) | 'dense' (objects_only) | 'all'
     cp_scale=2,              # each block is enlarged this many times before Cellpose (1, 2 or 3); cost grows with scale^3
     cp_model=None,           # model name or path; None = the default of the installed Cellpose (version 4: Cellpose-SAM)
     cp_norm='auto',          # 'local' | 'bright' | 'auto' (local for dense / unresolved, bright for all)
@@ -279,7 +277,7 @@ PIPELINE_DEFAULTS = dict(
     cp_batch=8,              # network tiles per batch (GPU memory)
     cp_cellprob=0.0,         # Cellpose cell-probability threshold (lower = more and larger cells)
     cp_flow_smooth=0.0,      # Cellpose 4: smoothing of the 3D flows (raise to 1-2 if cells come out fragmented)
-    cp_min_cover=0.5,        # a classical cell is replaced only if Cellpose cells cover at least this share of it
+    cp_min_cover=0.5,        # verdict not_found: the second method covers less than this share of the cell
     cp_max_blocks=0,         # > 0: trial run on this many blocks (those with most candidate voxels)
 )
 

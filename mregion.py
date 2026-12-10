@@ -185,10 +185,9 @@ def review_list(t):
              ('giant: more than 5 x the typical volume of its tissue class', (t.volume_vox > 5 * m) & ~t.oversize, 2),
              ('tiny: less than 0.2 x the typical volume of its tissue class', t.volume_vox < 0.2 * m, 4),
              ('irregular: sphericity below 0.5', t.sphericity < 0.5, 5)]
-    if 'cp_agreement' in t:                    # s02b_cellpose.py in validation mode
-        for word, text in (('split', 'Cellpose sees several cells here'), ('merged', 'Cellpose joins this cell with a neighbour'),
-                           ('not_found', 'Cellpose finds no cell here')):
-            rules.append((f'Cellpose disagrees: {text}', t.cp_agreement == word, 3))
+    if 'val_agreement' in t:                   # second opinion of s02b_validate.py
+        for word, text in (('split', 'it sees several cells here'), ('merged', 'it joins this cell with a neighbour'), ('not_found', 'it finds no cell here')):
+            rules.append((f'second method disagrees: {text}', t.val_agreement == word, 3))
     if 'evidence_tier' in t:
         rules.append(('tier 1: weakest wall not above noise', t.evidence_tier == 1, 6))
     rows = []

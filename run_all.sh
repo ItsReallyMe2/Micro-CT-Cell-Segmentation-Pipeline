@@ -6,9 +6,7 @@
 #                    [--tight-mask-level F] [--tight-mask-trim N] [--tight-mask-width W] [--dark-cell-share S]
 #                    [--stop-after-masks] [--organs KITDIR] [--crop z0:z1,y0:y1,x0:x1] [--mask-signal]
 #                    [--proofread | --no-proofread]
-#                    [--cellpose dense|unresolved|all] [--cellpose-scale 1|2|3] [--cellpose-model NAME]
-#                    [--cellpose-validate] [--cellpose-norm local|bright] [--cellpose-invert] [--cellpose-cpu]
-#                    [--cellpose-max-blocks N]
+#                    [--validate [unresolved|dense|all]] [--validate-scale 1|2|3] [--validate-max-blocks N]
 #
 # Part of the scan only (default: whole file):
 #   --crop 1000:1700,130:800,200:900   process only this box (voxels: slices, rows, columns); positions in all outputs
@@ -22,13 +20,13 @@
 #   python proofread_napari.py WORKDIR/proofread/NAME ; a package that already holds corrections is left untouched
 #   --proofread                     also without --organs: one package per automatic piece of at least 200 cells
 #   --no-proofread                  write no packages
-# Cellpose (default: off; needs `pip install cellpose` in the environment, and a GPU to be practical):
-#   --cellpose dense                Cellpose cells replace the classical ones in dense tissue (wall class objects_only),
-#                                   wherever Cellpose finds cells; `unresolved` adds the transition tissue, `all` is everything
-#   --cellpose-validate             keep the classical cells; score each one against Cellpose instead (cp_agreement in cells.csv)
-#   --cellpose-scale S              enlargement of the image before Cellpose (default 2; cost grows with S^3)
-#   --cellpose-max-blocks N         trial run on the N blocks with most dense tissue; the rest stays classical
-#   --cellpose-norm, --cellpose-invert, --cellpose-model, --cellpose-cpu: see README, "Cellpose"
+# Second opinion (default: off; needs a GPU to be practical):
+#   --validate                      after the segmentation, Cellpose segments the dense and transition tissue as well and every
+#                                   cell there gets a verdict (val_agreement in cells.csv: match, split, merged, not_found,
+#                                   partial). Nothing is replaced. `--validate dense` or `--validate all` choose other tissue
+#   --validate-scale S              enlargement of the image before Cellpose (default 2; cost grows with S^3)
+#   --validate-max-blocks N         trial on the N blocks with most cells to test
+#   other settings (model, normalisation, CPU) and labels from another tool: see README, "Validation"
 # Peeling of the outer layers (default: none):
 #   --peel-mode layers --peel 2     leave the 2 outermost CELL LAYERS out of the MorphoGraphX stacks (whole cells)
 #   --peel-mode depth  --peel 10    leave out cells whose centre is closer than 10 VOXELS to the surface (whole cells)
@@ -59,8 +57,8 @@ while [ $# -gt 0 ]; do
         --skip-volumes) SKIP=1; shift ;;
         --tight-mask)      TIGHT=1; shift ;;
         --tight-mask-level|--tight-mask-trim|--tight-mask-width|--dark-cell-share|--crop) [ $# -ge 2 ] || usage 2; EXTRA+=("$1" "$2"); shift 2 ;;
-        --cellpose|--cellpose-scale|--cellpose-model|--cellpose-norm|--cellpose-max-blocks) [ $# -ge 2 ] || usage 2; EXTRA+=("$1" "$2"); shift 2 ;;
-        --cellpose-invert|--cellpose-cpu|--cellpose-validate) EXTRA+=("$1"); shift ;;
+        --validate) if [ $# -ge 2 ] && [[ "$2" =~ ^(unresolved|dense|all)$ ]]; then EXTRA+=("$1" "$2"); shift 2; else EXTRA+=("$1" unresolved); shift; fi ;;
+        --validate-scale|--validate-max-blocks) [ $# -ge 2 ] || usage 2; EXTRA+=("$1" "$2"); shift 2 ;;
         --drop-dark-cells) NODARK=1; shift ;;
         --stop-after-masks) STOP=1; shift ;;
         --mask-signal) MASKSIG=1; shift ;;
@@ -101,8 +99,8 @@ fi
 TWO_PASS=$(python -c "import json,sys; c=json.load(open(sys.argv[1])); print(int(c.get('peel_mode')=='erode' and bool(c.get('peel_air'))))" "$WORK/config_used.json")
 if [ "$TWO_PASS" = 1 ]; then python "$DIR/s02_segment.py" --work "$WORK" --first-pass; fi
 python "$DIR/s02_segment.py" --work "$WORK"
-CP=$(python -c "import json,sys; print(json.load(open(sys.argv[1])).get('cellpose', 'none'))" "$WORK/config_used.json")
-if [ "$CP" != "none" ]; then python "$DIR/s02b_cellpose.py" --work "$WORK"; fi
+VAL=$(python -c "import json,sys; print(json.load(open(sys.argv[1])).get('validate', 'none'))" "$WORK/config_used.json")
+if [ "$VAL" != "none" ]; then python "$DIR/s02b_validate.py" --work "$WORK" --no-update; fi
 python "$DIR/s03_measure.py" --work "$WORK"
 if [ -n "$ORG" ]; then python "$DIR/s06_organs.py" apply --work "$WORK" --kit "$ORG" --write-cells; fi
 A4=(--work "$WORK")

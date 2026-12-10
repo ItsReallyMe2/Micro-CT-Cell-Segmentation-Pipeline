@@ -76,14 +76,9 @@ bash run_all.sh SCAN.tif WORK [CONFIG.json] [flags]
 | `--tight-mask-width W` | Minimum width in voxels of a channel the outside may enter. | 4 |
 | `--drop-dark-cells` | Leave cells flagged `dark_cell` out of the exported stacks. | kept |
 | `--dark-cell-share S` | Bright share below which a cell reaching the outside is flagged `dark_cell`. | 0.2 |
-| `--cellpose dense` | Cellpose cells replace the classical ones in dense tissue, wherever Cellpose finds cells. `unresolved` adds the transition tissue, `all` is everything. See "Cellpose" below. | off |
-| `--cellpose-validate` | Keep the classical cells and score each one against Cellpose, instead of replacing them. | replace |
-| `--cellpose-scale S` | Enlargement of the image before Cellpose: 1, 2 or 3. Cost grows with S cubed. | 2 |
-| `--cellpose-max-blocks N` | Trial run of Cellpose on the N blocks with most candidate tissue; the rest stays classical. | all blocks |
-| `--cellpose-norm local` or `bright` | Image normalisation for Cellpose. | `local` for dense and unresolved, `bright` for all |
-| `--cellpose-invert` | Give Cellpose the inverted image (lumens bright). | off |
-| `--cellpose-model NAME` | Cellpose model name or path. | default of the installed Cellpose |
-| `--cellpose-cpu` | Run Cellpose on the CPU even if a GPU is found. | GPU if found |
+| `--validate` | Second opinion: Cellpose also segments the dense and transition tissue, and every cell there gets a verdict. Nothing is replaced. `--validate dense` or `--validate all` choose other tissue. See "Validation" below. | off |
+| `--validate-scale S` | Enlargement of the image before Cellpose: 1, 2 or 3. Cost grows with S cubed. | 2 |
+| `--validate-max-blocks N` | Trial: validate only the N blocks with most cells to test. | all blocks |
 | `--peel-mode layers` with `--peel N` | Leave the N outermost cell layers out of the stacks (whole cells). | no peeling |
 | `--peel-mode depth` with `--peel N` | Leave out cells whose centre is closer than N voxels to the surface. | no peeling |
 | `--peel-mode erode` with `--peel N` | Erode the tissue by N voxels before segmentation; cells at the new rim are cut. Needs its own work folder. | no peeling |
@@ -93,68 +88,58 @@ bash run_all.sh SCAN.tif WORK [CONFIG.json] [flags]
 
 `CONFIG.json` is an optional third argument that overrides parameters, for example the file the crop tool saves or `{"voxel_size_um": VALUE}`. `bash run_all.sh --help` prints the flags.
 
-## Cellpose (optional, on this branch)
+## Validation: a second opinion on the cells
 
-`--cellpose` hands part of the tissue to [Cellpose](https://github.com/MouseLand/cellpose) after the classical segmentation. The classical cells stay everywhere except where Cellpose is asked to take over and finds cells. The column `method` in `cells.csv` records which method made each cell.
+The validation step compares the pipeline's cells with a second, independent segmentation. Nothing is replaced: the labels stay as they are, and every tested cell gets a verdict. By default the second segmentation is made by [Cellpose](https://github.com/MouseLand/cellpose) and covers the dense and transition tissue, where the pipeline has least to go on.
 
-Cellpose and PyTorch are part of `environment.yml` on this branch and come from conda-forge with everything else, so there is still one environment. Cellpose needs a GPU to be practical (CUDA on Linux, the Apple GPU on a Mac). It downloads its model on first use, so that machine needs internet access then.
-
-Do not `pip install` Cellpose or PyTorch into the environment on a Mac. The pip build of PyTorch brings its own copy of the OpenMP library, a second one next to the copy the rest of the environment uses, and Python stops with `OMP: Error #15`. If that happened, build the environment again:
+In a new run it is one flag:
 
 ```
-conda deactivate
-conda env remove -n meristem
-conda env create -f environment.yml
-conda activate meristem
+bash run_all.sh SCAN.tif WORK --tight-mask --organs WORK/organs --mask-signal --validate
 ```
 
-How it handles scale:
-
-- **Scan size.** Cellpose runs only on blocks that contain the chosen tissue (128 voxels wide plus a 24-voxel overlap), one block at a time, so memory does not grow with the scan. `--estimate` prints how much there is to compute; the first finished block gives the time left.
-- **Cell size.** Dense cells are about 8 to 12 voxels across. Each block is enlarged `--cellpose-scale` times before Cellpose and the result is sampled back to the voxels of the scan. Scale 2 costs 8 times as much as scale 1.
-- **Contrast.** Outside the tissue the image is set to zero. With `local` normalisation the weak texture of dense tissue is stretched to the full range.
-
-A classical cell is replaced only if Cellpose cells cover at least half of it; otherwise it stays, so tissue where Cellpose finds nothing keeps its classical cells. Voxels of replaced cells that Cellpose left empty go to the nearest Cellpose cell. Cellpose cells get the same evidence tiers as classical cells; the thresholds were calibrated on classical cells and are conservative for Cellpose cells.
-
-Try it on a finished run first, on a few blocks:
+On a finished run it is one command. It updates `cells.csv` and the review lists of the clean-up packages itself:
 
 ```
-python s02b_cellpose.py --work WORK --estimate
-python s02b_cellpose.py --work WORK --where dense --max-blocks 2
-python s03_measure.py --work WORK
-python s06_organs.py apply --work WORK --write-cells        # only if the run has named organs
-python s04_export.py --work WORK --skip-volumes --mask-signal
-python s05_qc.py --work WORK
-python s07_proofread.py export-all --work WORK              # new clean-up packages; packages with corrections are kept
+python s02b_validate.py --work WORK --estimate          # how much there is to compute
+python s02b_validate.py --work WORK --max-blocks 2      # trial on two blocks
+python s02b_validate.py --work WORK                     # all of the dense and transition tissue
 ```
 
-`WORK/qc/cellpose_compare.png` shows classical and Cellpose outlines side by side, and `WORK/qc/cellpose_compare.csv` the outline contrast of both with a shifted-label control. `python s02b_cellpose.py --work WORK --undo` puts the classical result back; running the stage again with other settings always starts from the classical result.
+The verdict is the column `val_agreement` in `cells.csv`:
 
-### Cellpose as a second opinion (`--validate`)
-
-In validation mode nothing is replaced. Cellpose runs on the chosen tissue, and every classical cell there gets a verdict in the column `cp_agreement` of `cells.csv`:
-
-| `cp_agreement` | Meaning |
+| `val_agreement` | Meaning |
 | --- | --- |
-| `match` | One Cellpose cell overlaps the classical cell with an IoU of at least 0.5 |
-| `split` | Two or more Cellpose cells lie inside it, each at least a fifth of it |
-| `merged` | One Cellpose cell holds most of it and most of another classical cell |
-| `not_found` | Cellpose cells cover less than half of it |
+| `match` | One cell of the second method overlaps the cell with an IoU of at least 0.5 |
+| `split` | Two or more cells of the second method lie inside it, each at least a fifth of it |
+| `merged` | One cell of the second method holds most of it and most of another cell |
+| `not_found` | Cells of the second method cover less than half of it |
 | `partial` | None of the above |
 | `not_tested` | Outside the chosen tissue, or outside the blocks of a trial run |
 
-`cp_iou` is the best overlap, `cp_cover` the share of the cell covered by Cellpose cells, and `cp_n_cells` the number of Cellpose cells inside it. The log gives the shares per tissue class. Cells marked `split`, `merged` or `not_found` are put on the review list of the clean-up packages, so the clean-up tool takes you to them with `N`.
+`val_iou` is the best overlap, `val_cover` the share of the cell covered by the second method, and `val_n_cells` the number of its cells inside. The log gives the shares per tissue class. Cells marked `split`, `merged` or `not_found` go onto the review list of the clean-up packages, so the clean-up tool takes you to them with `N`. `WORK/qc/validation.png` shows both sets of outlines, and the second segmentation is kept as `WORK/labels_validation.npy`.
+
+Agreement is supporting evidence, not proof: both methods read the same image, so they can agree on a cell that is not there.
+
+### Cellpose settings
+
+Cellpose and PyTorch are part of `environment.yml` and come from conda-forge with everything else. Cellpose needs a GPU to be practical (CUDA on Linux, the Apple GPU on a Mac) and uses one automatically; the log names the device. It downloads its model on first use, so that machine needs internet access then.
+
+- **Scan size.** Cellpose runs only on blocks that contain cells to test (128 voxels wide plus a 24-voxel overlap), one at a time, so memory does not grow with the scan.
+- **Cell size.** Each block is enlarged `--scale` times before Cellpose and the result is sampled back. Scale 2 costs 8 times as much as scale 1.
+- **Options of the step:** `--where unresolved/dense/all`, `--scale`, `--norm local/bright`, `--invert`, `--model NAME`, `--cpu`. Config keys: `cp_block`, `cp_halo`, `cp_batch` (tiles per batch, GPU memory), `cp_cellprob`, `cp_flow_smooth`.
+
+Do not `pip install` Cellpose or PyTorch into the environment on a Mac. The pip build of PyTorch brings a second copy of the OpenMP library and Python stops with `OMP: Error #15`. If that happened, remove the environment and create it again from `environment.yml`.
+
+### Another tool as the second method
+
+Any tool that writes a label volume can take Cellpose's place, for example PlantSeg or Omnipose. Segment the same volume with it, save the result as `.tif` or `.npy` (same shape as the processed volume, one integer per cell, 0 for no cell), and pass it in:
 
 ```
-python s02b_cellpose.py --work WORK --where unresolved --validate
-python s03_measure.py --work WORK
-python s06_organs.py apply --work WORK --write-cells        # only if the run has named organs
-python s07_proofread.py export-all --work WORK
+python s02b_validate.py --work WORK --labels other_labels.tif --name PlantSeg
 ```
 
-The Cellpose cells are kept in `WORK/labels_cellpose.npy`, and `WORK/qc/cellpose_validate.png` shows both sets of outlines. Agreement is supporting evidence, not proof: both methods read the same image, so they can agree on a cell that is not there.
-
-Further settings go into the config file: `cp_block`, `cp_halo`, `cp_batch` (tiles per batch, GPU memory), `cp_cellprob`, `cp_flow_smooth`, `cp_min_cover`.
+No Cellpose and no GPU are needed for this. With `--crop`, the other tool must be given the same box, for example the file "Save cropped TIFF" of the crop tool writes.
 
 ## The three window tools
 
@@ -209,7 +194,7 @@ Each stage can be run on its own on an existing work folder, so exports, organs 
 
 | Command | What it does | Options |
 | --- | --- | --- |
-| `python s02b_cellpose.py --work WORK` | Cellpose cells in place of classical ones in the chosen tissue; run `s03`, `s04`, `s05` afterwards | `--where dense/unresolved/all`, `--validate`, `--scale 1/2/3`, `--norm local/bright`, `--invert`, `--model NAME`, `--cpu`, `--max-blocks N`, `--estimate`, `--undo` |
+| `python s02b_validate.py --work WORK` | Scores the cells against Cellpose or another tool's labels; updates `cells.csv` and the review lists | `--where unresolved/dense/all`, `--labels FILE`, `--name NAME`, `--scale 1/2/3`, `--norm local/bright`, `--invert`, `--model NAME`, `--cpu`, `--max-blocks N`, `--estimate`, `--no-update` |
 | `python s04_export.py --work WORK` | Writes the stacks again, for example with another peel setting | `--skip-volumes`, `--mask-signal [N]`, `--min-cells 20`, `--peel-mode none/layers/depth`, `--peel N`, `--peel-air`, `--peel-class`, `--peel-max-tier K`, `--peeled-volume`, `--drop-dark-cells` |
 | `python s06_organs.py prepare --work WORK` | Writes the organ kit `WORK/organs` for the organ tool | `--kit DIR` |
 | `python s06_organs.py apply --work WORK` | Gives every cell the name of its organ | `--kit DIR`, `--write-cells` (also rewrites `cells.csv` with the names) |

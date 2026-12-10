@@ -20,6 +20,6 @@ dependencies:
   - napari=0.10.0        # the window tools
   - pyqt6>=6.7           # napari 0.10 needs Qt 6.7 or newer; PyQt5 cannot open its window
   - magicgui
-  - cellpose=4.1.1       # optional stage s02b_cellpose.py; brings PyTorch from conda-forge (CUDA build on a Linux machine with
+  - cellpose=4.1.1       # optional validation step s02b_validate.py; brings PyTorch from conda-forge (CUDA build on a Linux machine with
                          #   an NVIDIA GPU, Apple-GPU build on a Mac). Do not pip-install PyTorch on a Mac: its own OpenMP
                          #   library clashes with the one of this environment (OMP: Error #15)
