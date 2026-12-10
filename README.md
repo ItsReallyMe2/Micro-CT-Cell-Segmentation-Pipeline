@@ -96,11 +96,15 @@ bash run_all.sh SCAN.tif WORK [CONFIG.json] [flags]
 
 `--cellpose` hands part of the tissue to [Cellpose](https://github.com/MouseLand/cellpose) after the classical segmentation. The classical cells stay everywhere except where Cellpose is asked to take over and finds cells. The column `method` in `cells.csv` records which method made each cell.
 
-Install it once into the same environment. It needs a GPU to be practical, and it downloads its model on first use, so that machine needs internet access then.
+Cellpose and PyTorch are part of `environment.yml` on this branch and come from conda-forge with everything else, so there is still one environment. Cellpose needs a GPU to be practical (CUDA on Linux, the Apple GPU on a Mac). It downloads its model on first use, so that machine needs internet access then.
+
+Do not `pip install` Cellpose or PyTorch into the environment on a Mac. The pip build of PyTorch brings its own copy of the OpenMP library, a second one next to the copy the rest of the environment uses, and Python stops with `OMP: Error #15`. If that happened, build the environment again:
 
 ```
+conda deactivate
+conda env remove -n meristem
+conda env create -f environment.yml
 conda activate meristem
-pip install cellpose
 ```
 
 How it handles scale:

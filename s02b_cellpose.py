@@ -58,7 +58,7 @@ class Runner:
             import cellpose
             from cellpose import models
         except ImportError:
-            raise SystemExit('Cellpose is not installed in this environment:  pip install cellpose   (see README, "Cellpose")')
+            raise SystemExit('Cellpose is not installed in this environment: build it from environment.yml of this branch (see README, "Cellpose")')
         self.version = str(cellpose.version); self.major = int(self.version.split('.')[0])
         gpu = cfg['cp_device'] != 'cpu'; name = cfg['cp_model']
         if self.major >= 4:
