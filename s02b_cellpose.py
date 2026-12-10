@@ -30,9 +30,10 @@ The classical result is kept as labels_classical.npy, cells_seg_classical.csv, c
 stage again starts from those files. Afterwards run s03_measure.py, s04_export.py, s05_qc.py (run_all.sh does).
 
 Usage:  python s02b_cellpose.py --work WORKDIR [--where dense|unresolved|all] [--scale 1|2|3] [--model NAME]
-                                [--norm local|bright] [--invert] [--cpu] [--max-blocks N] [--estimate] [--undo]
+                                [--validate] [--norm local|bright] [--invert] [--cpu] [--max-blocks N] [--estimate] [--undo]
         --estimate    print how much there is to compute and stop
         --undo        put the classical result back
+        --validate    keep the classical cells; score each one against the Cellpose cells (cp_agreement) instead of replacing
         --max-blocks  trial run on the N blocks with most candidate voxels (the rest stays classical)
 Writes: labels.npy, cells_seg.csv, cell_rep.npy (replaced), qc/cellpose_compare.csv, qc/cellpose_compare.png
 """
@@ -181,11 +182,12 @@ def boundary_contrast(L, img, region):
     return (float(img[cell & b].mean() - img[cell & ~b].mean()), nb) if nb > 500 and ni > 500 else (np.nan, nb)
 
 
-def compare(work, tasks, replaced_old, first_cp, n_show=3, n_score=8):
+def compare(work, tasks, replaced_old, first_cp, n_show=3, n_score=8, old_name='labels_classical.npy', new_name='labels.npy', tag='cellpose_compare',
+            title='Cellpose cells (cyan) and remaining classical cells (yellow)'):
     """Classical against Cellpose cells in the replaced tissue of the blocks with most of it: counts, sizes, outline
     contrast with a shifted-label control, and a picture."""
     raw, m, cfg = mseg.raw_view(work)
-    old = np.load(os.path.join(work, 'labels_classical.npy'), mmap_mode='r'); new = np.load(os.path.join(work, 'labels.npy'), mmap_mode='r')
+    old = np.load(os.path.join(work, old_name), mmap_mode='r'); new = np.load(os.path.join(work, new_name), mmap_mode='r')
     rows = []; pics = []
     for k, c, e, nvox in tasks[:n_score]:
         Lo = np.asarray(old[c]); Ln = np.asarray(new[c]); reg = replaced_old[Lo] & (Ln >= first_cp)
@@ -210,14 +212,14 @@ def compare(work, tasks, replaced_old, first_cp, n_show=3, n_score=8):
                             outline_minus_interior_grey=np.average(g.outline_minus_interior_grey.fillna(0), weights=wt),
                             same_labels_shifted=np.average(g.same_labels_shifted.fillna(0), weights=wt)))
         t = pd.concat([t, pd.DataFrame(tot)], ignore_index=True)
-    t.to_csv(os.path.join(work, 'qc', 'cellpose_compare.csv'), index=False)
+    t.to_csv(os.path.join(work, 'qc', tag + '.csv'), index=False)
     if pics:
         import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
         from skimage.segmentation import find_boundaries
         fig, ax = plt.subplots(len(pics), 3, figsize=(15, 5 * len(pics)), squeeze=False)
         for i, (k, z, im, Lo, Ln, reg) in enumerate(pics):
             lo, hi = np.percentile(im, [1, 99.5])
-            for j, (title, L, col) in enumerate((('image', None, None), ('classical cells', Lo, (1, .85, 0)), ('Cellpose cells (cyan) and remaining classical cells (yellow)', Ln, None))):
+            for j, (title, L, col) in enumerate((('image', None, None), ('classical cells', Lo, (1, .85, 0)), (title, Ln, None))):
                 ax[i, j].imshow(im, cmap='gray', vmin=lo, vmax=hi, interpolation='nearest'); ax[i, j].set_axis_off()
                 ax[i, j].set_title(f'{title} - block {k}, slice z = {z}' if j == 0 else title, fontsize=10)
                 if L is None:
@@ -228,7 +230,7 @@ def compare(work, tasks, replaced_old, first_cp, n_show=3, n_score=8):
                 else:
                     o[bd] = col + (1,)
                 ax[i, j].imshow(o, interpolation='nearest')
-        fig.tight_layout(); fig.savefig(os.path.join(work, 'qc', 'cellpose_compare.png'), dpi=110); plt.close(fig)
+        fig.tight_layout(); fig.savefig(os.path.join(work, 'qc', tag + '.png'), dpi=110); plt.close(fig)
     return t
 
 
@@ -239,6 +241,7 @@ def main():
     ap.add_argument('--scale', type=int, choices=(1, 2, 3)); ap.add_argument('--model'); ap.add_argument('--norm', choices=('local', 'bright'))
     ap.add_argument('--invert', action='store_true', default=None); ap.add_argument('--cpu', action='store_true')
     ap.add_argument('--max-blocks', type=int); ap.add_argument('--estimate', action='store_true'); ap.add_argument('--undo', action='store_true')
+    ap.add_argument('--validate', action='store_true', default=None)
     a = ap.parse_args()
     work = a.work; raw, m, cfg = mseg.raw_view(work); shape = raw.shape; seg = cfg['seg']
     if a.undo:                                  # back to the classical result
@@ -251,19 +254,23 @@ def main():
         mseg.log(work, f"s02b cellpose --undo: classical result restored ({m['n_cells']} cells); now run s03_measure.py, s04_export.py and s05_qc.py")
         return
     for key, val in (('cellpose', a.where), ('cp_scale', a.scale), ('cp_model', a.model), ('cp_norm', a.norm), ('cp_invert', a.invert),
-                     ('cp_device', 'cpu' if a.cpu else None), ('cp_max_blocks', a.max_blocks)):
+                     ('cp_device', 'cpu' if a.cpu else None), ('cp_max_blocks', a.max_blocks), ('cp_mode', 'validate' if a.validate else None)):
         if val is not None:
             cfg[key] = val
+    validate = cfg['cp_mode'] == 'validate'
     where = cfg['cellpose'] if cfg['cellpose'] in WHERE else 'dense'
     scale = int(cfg['cp_scale']); norm = cfg['cp_norm'] if cfg['cp_norm'] in ('local', 'bright') else ('bright' if where == 'all' else 'local')
     P = lambda name: os.path.join(work, name)
     # ---- the classical result is the starting point, also when this stage is run again
+    if validate and os.path.exists(P('labels_classical.npy')):
+        raise SystemExit('this work folder holds a result in which Cellpose cells replaced classical ones; validation scores the classical cells, '
+                         'so run  s02b_cellpose.py --work ... --undo  first')
     for name in ('labels.npy', 'cells_seg.csv', 'cell_rep.npy'):
         back = P(name.replace('.', '_classical.'))
         if not os.path.exists(back):
             if not os.path.exists(P(name)):
                 raise SystemExit(f'{name} not found in {work}: run s02_segment.py first')
-            if a.estimate:
+            if a.estimate or validate:
                 continue
             os.replace(P(name), back)
     src = lambda name: P(name.replace('.', '_classical.')) if os.path.exists(P(name.replace('.', '_classical.'))) else P(name)
@@ -287,7 +294,7 @@ def main():
     ext_vox = sum(int(np.prod([s.stop - s.start for s in e])) for _, _, e, _ in tasks) * scale ** 3
     tiles = sum(sum(np.prod([-(-(s.stop - s.start) * scale // 230) for i, s in enumerate(e) if i != ax]) * (e[ax].stop - e[ax].start) * scale
                     for ax in range(3)) for _, _, e, _ in tasks)
-    mseg.log(work, f"s02b cellpose: where = {where}: {int(cand.sum())} of {n0} classical cells are candidates ({cand_vox} voxels, "
+    mseg.log(work, f"s02b cellpose{' (validation: the classical cells stay)' if validate else ''}: where = {where}: {int(cand.sum())} of {n0} classical cells are candidates ({cand_vox} voxels, "
                    f"{100 * cand_vox / max(float(t0.volume_seg.sum()), 1):.0f} % of all cell voxels) in {total} blocks (core {core}, halo {halo})"
                    + (f'; trial on the {len(tasks)} blocks with most candidate voxels' if len(tasks) < total else ''))
     mseg.log(work, f'  to compute: {len(tasks)} blocks, {ext_vox / 1e6:.0f} million voxels at scale {scale}, about {tiles} network tiles of 256 x 256 '
@@ -327,7 +334,7 @@ def main():
                 written = np.bincount(out[put], minlength=len(ids) + 1)[1:]
                 tgt[put] = out[put] + np.uint32(off)
                 parts.append(pd.DataFrame(dict(cp=np.arange(off + 1, off + len(ids) + 1), block=k, rep_z=rp[ids, 0], rep_y=rp[ids, 1], rep_x=rp[ids, 2],
-                                               cp_prob=np.asarray(ndi.mean(prob, out, idx), np.float32), written_frac=written / np.maximum(vol, 1),
+                                               cp_prob=np.asarray(ndi.mean(prob, out, idx), np.float32), written_frac=written / np.maximum(vol, 1), vol_written=written,
                                                halo_cut_cp=cut[1:])))
                 off += len(ids)
         dt = time.time() - t1; el = time.time() - t_start
@@ -335,6 +342,55 @@ def main():
                        f'about {el / (i + 1) * (len(tasks) - i - 1) / 60:.0f} min left')
     cp.flush()
     ncp = sum(len(p_) for p_ in parts)
+    if validate:
+        # ---- validation: nothing is replaced. Every tested classical cell is scored against the Cellpose cells.
+        vol0 = np.r_[1, np.maximum(t0.volume_seg.values, 1)].astype(float)
+        vcp = np.r_[0, np.concatenate([p_.vol_written.values for p_ in parts])].astype(float) if parts else np.zeros(1)
+        in_cores = np.zeros(n0 + 1); keys = []; cnts = []
+        for k, c, e, nv in tasks:
+            Lo = np.asarray(old[c]).ravel(); Lc = np.asarray(cp[c]).ravel(); mk_ = cand[Lo]
+            in_cores += np.bincount(Lo[mk_], minlength=n0 + 1); b_ = mk_ & (Lc > 0)
+            u, n_ = np.unique(Lo[b_].astype(np.int64) * (ncp + 1) + Lc[b_], return_counts=True); keys.append(u); cnts.append(n_)
+        pr = pd.DataFrame(dict(key=np.concatenate(keys), inter=np.concatenate(cnts))).groupby('key', as_index=False).inter.sum()
+        pr['old'] = pr.key // (ncp + 1); pr['cp'] = pr.key % (ncp + 1); pr['vo'] = vol0[pr.old.values]; pr['vc'] = np.maximum(vcp[pr.cp.values], 1)
+        pr['iou'] = pr.inter / (pr.vo + pr.vc - pr.inter)
+        tested = cand & (in_cores / vol0 >= 0.9)                 # trial runs: cells that lie in the computed blocks
+        cover = np.zeros(n0 + 1); np.add.at(cover, pr.old.values, pr.inter.values); cover /= vol0
+        iou = np.zeros(n0 + 1); np.maximum.at(iou, pr.old.values, pr.iou.values)
+        ins = pr[(pr.inter >= 0.5 * pr.vc) & (pr.inter >= np.maximum(seg['min_cell'], 0.2 * pr.vo))]   # Cellpose cells lying mostly inside the
+                                                                 # classical cell, each at least a fifth of it
+        n_in = np.bincount(ins.old.values, minlength=n0 + 1)
+        big = pr[pr.inter >= 0.5 * pr.vo]                        # Cellpose cells holding most of a classical cell
+        shared = big.cp.map(big.groupby('cp').old.nunique()) >= 2 if len(big) else pd.Series([], dtype=bool)
+        merged = np.zeros(n0 + 1, bool); merged[big.old.values[shared.values]] = True
+        agree = np.select([~tested, cover < float(cfg['cp_min_cover']), merged, n_in >= 2, iou >= 0.5],
+                          ['not_tested', 'not_found', 'merged', 'split', 'match'], 'partial')
+        t = t0.drop(columns=[c_ for c_ in ('cp_agreement', 'cp_iou', 'cp_cover', 'cp_n_cells') if c_ in t0]).copy()
+        t['cp_agreement'] = agree[1:]; t['cp_iou'] = np.where(tested[1:], iou[1:], np.nan); t['cp_cover'] = np.where(tested[1:], cover[1:], np.nan)
+        t['cp_n_cells'] = np.where(tested[1:], n_in[1:], np.nan)
+        t.to_csv(P('cells_seg.csv'), index=False)
+        cp.flush(); del cp; os.replace(P('cp_tmp.npy'), P('labels_cellpose.npy'))
+        cls = np.where(resp < th[0], 'dense', np.where(resp <= th[1], 'transition', 'walls resolved'))
+        order = ['match', 'split', 'merged', 'partial', 'not_found']; tt = tested[1:]
+        tab = pd.crosstab(pd.Series(cls[tt], name='tissue'), pd.Series(agree[1:][tt], name='agreement')).reindex(columns=order, fill_value=0)
+        m['cellpose_validation'] = dict(where=where, scale=scale, norm=norm, invert=bool(cfg['cp_invert']), model=runner.name, version=runner.version,
+                                        device=runner.device, blocks=len(tasks), blocks_with_candidates=total, tested=int(tt.sum()), cellpose_cells=int(ncp),
+                                        counts={k_: int(v_) for k_, v_ in tab.sum().items()})
+        mseg.save_manifest(work, m)
+        mseg.log(work, f'  validation: {int(tt.sum())} of {int(cand.sum())} candidate classical cells tested against {ncp} Cellpose cells'
+                       + (f' (the others lie outside the {len(tasks)} trial blocks)' if len(tasks) < total else ''))
+        for name, r_ in tab.iterrows():
+            n_ = max(int(r_.sum()), 1)
+            mseg.log(work, f'    {name}: n {int(r_.sum())} - ' + ', '.join(f'{k_} {100 * r_[k_] / n_:.0f} %' for k_ in order))
+        tier = t0.evidence_tier.values[tt]; mt = agree[1:][tt] == 'match'
+        mseg.log(work, '    share matched by evidence tier 1 / 2 / 3: ' + ' / '.join(f'{100 * mt[tier == k_].mean():.0f} %' if (tier == k_).any() else '-' for k_ in (1, 2, 3)))
+        mseg.log(work, f'    not_found = Cellpose covers less than {cfg["cp_min_cover"]:g} of the classical cell; merged = one Cellpose cell holds most of it and '
+                       'most of another classical cell; split = two or more Cellpose cells lie inside it, each at least a fifth of it; '
+                       'match = one Cellpose cell overlaps it with IoU >= 0.5; partial = none of these (checked in this order)')
+        compare(work, tasks, tested, 1, old_name='labels.npy', new_name='labels_cellpose.npy', tag='cellpose_validate', title='Cellpose cells')
+        mseg.log(work, f'  total {(time.time() - t_start) / 60:.1f} min; labels unchanged; wrote cp_agreement, cp_iou, cp_cover, cp_n_cells to cells_seg.csv, '
+                       'labels_cellpose.npy, qc/cellpose_validate.png and .csv; now run s03_measure.py (then s07_proofread.py export-all for the review lists)')
+        return
     if ncp == 0:                                # nothing found: the classical result stays as it is
         del cp; os.remove(P('cp_tmp.npy'))
         for name in ('labels.npy', 'cells_seg.csv', 'cell_rep.npy'):

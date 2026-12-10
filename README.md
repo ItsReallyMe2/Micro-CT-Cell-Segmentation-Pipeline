@@ -77,6 +77,7 @@ bash run_all.sh SCAN.tif WORK [CONFIG.json] [flags]
 | `--drop-dark-cells` | Leave cells flagged `dark_cell` out of the exported stacks. | kept |
 | `--dark-cell-share S` | Bright share below which a cell reaching the outside is flagged `dark_cell`. | 0.2 |
 | `--cellpose dense` | Cellpose cells replace the classical ones in dense tissue, wherever Cellpose finds cells. `unresolved` adds the transition tissue, `all` is everything. See "Cellpose" below. | off |
+| `--cellpose-validate` | Keep the classical cells and score each one against Cellpose, instead of replacing them. | replace |
 | `--cellpose-scale S` | Enlargement of the image before Cellpose: 1, 2 or 3. Cost grows with S cubed. | 2 |
 | `--cellpose-max-blocks N` | Trial run of Cellpose on the N blocks with most candidate tissue; the rest stays classical. | all blocks |
 | `--cellpose-norm local` or `bright` | Image normalisation for Cellpose. | `local` for dense and unresolved, `bright` for all |
@@ -128,6 +129,30 @@ python s07_proofread.py export-all --work WORK              # new clean-up packa
 ```
 
 `WORK/qc/cellpose_compare.png` shows classical and Cellpose outlines side by side, and `WORK/qc/cellpose_compare.csv` the outline contrast of both with a shifted-label control. `python s02b_cellpose.py --work WORK --undo` puts the classical result back; running the stage again with other settings always starts from the classical result.
+
+### Cellpose as a second opinion (`--validate`)
+
+In validation mode nothing is replaced. Cellpose runs on the chosen tissue, and every classical cell there gets a verdict in the column `cp_agreement` of `cells.csv`:
+
+| `cp_agreement` | Meaning |
+| --- | --- |
+| `match` | One Cellpose cell overlaps the classical cell with an IoU of at least 0.5 |
+| `split` | Two or more Cellpose cells lie inside it, each at least a fifth of it |
+| `merged` | One Cellpose cell holds most of it and most of another classical cell |
+| `not_found` | Cellpose cells cover less than half of it |
+| `partial` | None of the above |
+| `not_tested` | Outside the chosen tissue, or outside the blocks of a trial run |
+
+`cp_iou` is the best overlap, `cp_cover` the share of the cell covered by Cellpose cells, and `cp_n_cells` the number of Cellpose cells inside it. The log gives the shares per tissue class. Cells marked `split`, `merged` or `not_found` are put on the review list of the clean-up packages, so the clean-up tool takes you to them with `N`.
+
+```
+python s02b_cellpose.py --work WORK --where unresolved --validate
+python s03_measure.py --work WORK
+python s06_organs.py apply --work WORK --write-cells        # only if the run has named organs
+python s07_proofread.py export-all --work WORK
+```
+
+The Cellpose cells are kept in `WORK/labels_cellpose.npy`, and `WORK/qc/cellpose_validate.png` shows both sets of outlines. Agreement is supporting evidence, not proof: both methods read the same image, so they can agree on a cell that is not there.
 
 Further settings go into the config file: `cp_block`, `cp_halo`, `cp_batch` (tiles per batch, GPU memory), `cp_cellprob`, `cp_flow_smooth`, `cp_min_cover`.
 
@@ -184,7 +209,7 @@ Each stage can be run on its own on an existing work folder, so exports, organs 
 
 | Command | What it does | Options |
 | --- | --- | --- |
-| `python s02b_cellpose.py --work WORK` | Cellpose cells in place of classical ones in the chosen tissue; run `s03`, `s04`, `s05` afterwards | `--where dense/unresolved/all`, `--scale 1/2/3`, `--norm local/bright`, `--invert`, `--model NAME`, `--cpu`, `--max-blocks N`, `--estimate`, `--undo` |
+| `python s02b_cellpose.py --work WORK` | Cellpose cells in place of classical ones in the chosen tissue; run `s03`, `s04`, `s05` afterwards | `--where dense/unresolved/all`, `--validate`, `--scale 1/2/3`, `--norm local/bright`, `--invert`, `--model NAME`, `--cpu`, `--max-blocks N`, `--estimate`, `--undo` |
 | `python s04_export.py --work WORK` | Writes the stacks again, for example with another peel setting | `--skip-volumes`, `--mask-signal [N]`, `--min-cells 20`, `--peel-mode none/layers/depth`, `--peel N`, `--peel-air`, `--peel-class`, `--peel-max-tier K`, `--peeled-volume`, `--drop-dark-cells` |
 | `python s06_organs.py prepare --work WORK` | Writes the organ kit `WORK/organs` for the organ tool | `--kit DIR` |
 | `python s06_organs.py apply --work WORK` | Gives every cell the name of its organ | `--kit DIR`, `--write-cells` (also rewrites `cells.csv` with the names) |

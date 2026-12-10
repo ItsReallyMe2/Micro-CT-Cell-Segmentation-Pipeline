@@ -268,6 +268,8 @@ PIPELINE_DEFAULTS = dict(
     surface_area=True,
     # --- optional: Cellpose cells in place of the classical ones (s02b_cellpose.py)
     cellpose='none',         # 'none' | 'dense' (objects_only tissue) | 'unresolved' (+ transition) | 'all'
+    cp_mode='replace',       # 'replace': Cellpose cells take the place of classical ones | 'validate': the classical cells stay
+                             #   and each one is scored against the Cellpose cells (column cp_agreement)
     cp_scale=2,              # each block is enlarged this many times before Cellpose (1, 2 or 3); cost grows with scale^3
     cp_model=None,           # model name or path; None = the default of the installed Cellpose (version 4: Cellpose-SAM)
     cp_norm='auto',          # 'local' | 'bright' | 'auto' (local for dense / unresolved, bright for all)

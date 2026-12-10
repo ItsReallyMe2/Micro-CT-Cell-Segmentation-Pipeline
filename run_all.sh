@@ -7,7 +7,8 @@
 #                    [--stop-after-masks] [--organs KITDIR] [--crop z0:z1,y0:y1,x0:x1] [--mask-signal]
 #                    [--proofread | --no-proofread]
 #                    [--cellpose dense|unresolved|all] [--cellpose-scale 1|2|3] [--cellpose-model NAME]
-#                    [--cellpose-norm local|bright] [--cellpose-invert] [--cellpose-cpu] [--cellpose-max-blocks N]
+#                    [--cellpose-validate] [--cellpose-norm local|bright] [--cellpose-invert] [--cellpose-cpu]
+#                    [--cellpose-max-blocks N]
 #
 # Part of the scan only (default: whole file):
 #   --crop 1000:1700,130:800,200:900   process only this box (voxels: slices, rows, columns); positions in all outputs
@@ -24,6 +25,7 @@
 # Cellpose (default: off; needs `pip install cellpose` in the environment, and a GPU to be practical):
 #   --cellpose dense                Cellpose cells replace the classical ones in dense tissue (wall class objects_only),
 #                                   wherever Cellpose finds cells; `unresolved` adds the transition tissue, `all` is everything
+#   --cellpose-validate             keep the classical cells; score each one against Cellpose instead (cp_agreement in cells.csv)
 #   --cellpose-scale S              enlargement of the image before Cellpose (default 2; cost grows with S^3)
 #   --cellpose-max-blocks N         trial run on the N blocks with most dense tissue; the rest stays classical
 #   --cellpose-norm, --cellpose-invert, --cellpose-model, --cellpose-cpu: see README, "Cellpose"
@@ -58,7 +60,7 @@ while [ $# -gt 0 ]; do
         --tight-mask)      TIGHT=1; shift ;;
         --tight-mask-level|--tight-mask-trim|--tight-mask-width|--dark-cell-share|--crop) [ $# -ge 2 ] || usage 2; EXTRA+=("$1" "$2"); shift 2 ;;
         --cellpose|--cellpose-scale|--cellpose-model|--cellpose-norm|--cellpose-max-blocks) [ $# -ge 2 ] || usage 2; EXTRA+=("$1" "$2"); shift 2 ;;
-        --cellpose-invert|--cellpose-cpu) EXTRA+=("$1"); shift ;;
+        --cellpose-invert|--cellpose-cpu|--cellpose-validate) EXTRA+=("$1"); shift ;;
         --drop-dark-cells) NODARK=1; shift ;;
         --stop-after-masks) STOP=1; shift ;;
         --mask-signal) MASKSIG=1; shift ;;
