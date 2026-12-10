@@ -334,8 +334,15 @@ def main():
         mseg.log(work, f'  block {i + 1}/{len(tasks)}: {dt:.0f} s, Cellpose cells so far {off}; '
                        f'about {el / (i + 1) * (len(tasks) - i - 1) / 60:.0f} min left')
     cp.flush()
-    tc = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=['cp'])
-    ncp = len(tc)
+    ncp = sum(len(p_) for p_ in parts)
+    if ncp == 0:                                # nothing found: the classical result stays as it is
+        del cp; os.remove(P('cp_tmp.npy'))
+        for name in ('labels.npy', 'cells_seg.csv', 'cell_rep.npy'):
+            os.replace(P(name.replace('.', '_classical.')), P(name))
+        m.pop('cellpose', None); m['n_cells'] = n0; mseg.save_manifest(work, m)
+        mseg.log(work, f'  Cellpose found no cells in {len(tasks)} blocks: the classical result is kept unchanged')
+        return
+    tc = pd.concat(parts, ignore_index=True)
 
     # ---- 5. decision per classical cell, then fill
     covered = np.zeros(n0 + 1); vcp = np.zeros(ncp + 1, np.int64)
