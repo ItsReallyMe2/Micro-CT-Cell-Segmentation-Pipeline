@@ -7,8 +7,8 @@ CPU-only Python scripts that turn one reconstructed micro-CT stack of plant tiss
 One conda environment, `meristem`, runs everything: `run_all.sh`, every stage script and the three window tools.
 
 ```
-git clone https://github.com/ItsReallyMe2/CT-PlantSegPipeline.git
-cd CT-PlantSegPipeline
+git clone https://github.com/ItsReallyMe2/Micro-CT-Cell-Segmentation-Pipeline.git
+cd Micro-CT-Cell-Segmentation-Pipeline
 conda env create -f environment.yml
 conda activate meristem
 ```
