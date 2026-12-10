@@ -139,6 +139,9 @@ def main():
     if use_air and not os.path.exists(os.path.join(work, 'depth_air2.npy')):
         raise SystemExit("peel mode 'erode' with peel_air needs the air maps of a first pass: run `s02_segment.py --work ... --first-pass` first")
     os.makedirs(os.path.join(work, 'blocks'), exist_ok=True)
+    for name in ('labels_classical.npy', 'cells_seg_classical.csv', 'cell_rep_classical.npy', 'cp_tmp.npy'):   # left by s02b_cellpose.py for an
+        if os.path.exists(os.path.join(work, name)):                                                   # earlier segmentation: no longer valid
+            os.remove(os.path.join(work, name))
     tissue2 = np.load(os.path.join(work, 'tissue2.npy'), mmap_mode='r')
     tasks = [(work, k, c, e, erode_n, use_air, pclass) for k, c, e in mseg.iter_blocks(shape, cfg['block'], cfg['halo']) if mseg.sample_coarse(tissue2, c, 2).any()]
     nw = mseg.n_workers(cfg, 60, (cfg['block'] + 2 * cfg['halo']) ** 3)

@@ -39,6 +39,13 @@ def main():
     ap.add_argument('--tight-mask-width', type=float, help='--tight-mask: minimum channel width in voxels for unlimited advance (default 4); implies --tight-mask')
     ap.add_argument('--dark-cell-share', type=float, help='verification: bright share below which a cell reaching the outside is flagged dark_cell (default 0.2)')
     ap.add_argument('--drop-dark-cells', action='store_true', help='leave cells flagged dark_cell (space between organs, not tissue) out of the exported stacks')
+    ap.add_argument('--cellpose', choices=('dense', 'unresolved', 'all'), help='Cellpose cells in place of the classical ones in this tissue (s02b_cellpose.py)')
+    ap.add_argument('--cellpose-scale', type=int, choices=(1, 2, 3), help='enlargement of the image before Cellpose (default 2)')
+    ap.add_argument('--cellpose-model', help='Cellpose model name or path (default: the default of the installed Cellpose)')
+    ap.add_argument('--cellpose-norm', choices=('local', 'bright'), help='image normalisation for Cellpose (default: local for dense / unresolved, bright for all)')
+    ap.add_argument('--cellpose-invert', action='store_true', help='give Cellpose the inverted image')
+    ap.add_argument('--cellpose-cpu', action='store_true', help='run Cellpose on the CPU even if a GPU is found')
+    ap.add_argument('--cellpose-max-blocks', type=int, help='trial run of Cellpose on this many blocks')
     a = ap.parse_args()
     os.makedirs(a.work, exist_ok=True)
     cfg = dict(mseg.PIPELINE_DEFAULTS); cfg['seg'] = dict(mseg.DEFAULTS)
@@ -62,6 +69,14 @@ def main():
         cfg['mask_refine'] = True
     if a.drop_dark_cells:
         cfg['drop_dark_cells'] = True
+    for key, val in (('cellpose', a.cellpose), ('cp_scale', a.cellpose_scale), ('cp_model', a.cellpose_model), ('cp_norm', a.cellpose_norm),
+                     ('cp_invert', True if a.cellpose_invert else None), ('cp_device', 'cpu' if a.cellpose_cpu else None), ('cp_max_blocks', a.cellpose_max_blocks)):
+        if val is not None:
+            cfg[key] = val
+    if cfg['cellpose'] not in ('none', 'dense', 'unresolved', 'all'):
+        raise SystemExit(f"cellpose must be none, dense, unresolved or all (got {cfg['cellpose']!r})")
+    if cfg['cellpose'] != 'none' and cfg['peel_mode'] == 'erode':
+        raise SystemExit('--cellpose cannot be combined with peel mode erode (the layers and depth modes work)')
     if a.peel_class:
         cfg['peel_class'] = a.peel_class
     if a.peel_max_tier is not None:

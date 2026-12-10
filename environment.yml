@@ -4,6 +4,7 @@
 # The pinned versions resolve together on conda-forge for macOS arm64 and Linux x86-64 (checked with a dry-run solve,
 # not by installing). If a pin does not resolve on your platform, delete the "=version" part of that line; the code
 # does not rely on release-specific features.
+# Optional, for --cellpose: after creating the environment run  pip install cellpose  inside it (installs PyTorch).
 name: meristem
 channels:
   - conda-forge

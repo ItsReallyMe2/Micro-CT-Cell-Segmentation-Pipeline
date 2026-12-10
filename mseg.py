@@ -266,6 +266,19 @@ PIPELINE_DEFAULTS = dict(
     max_cell_volume=40000,   # voxels (~35^3); larger objects are not single cells (mostly enclosed air spaces) -> flagged oversize
     max_lumen_radius=20.0,   # voxels; a wider lumen is an air cavity, not a cell -> flagged oversize
     surface_area=True,
+    # --- optional: Cellpose cells in place of the classical ones (s02b_cellpose.py)
+    cellpose='none',         # 'none' | 'dense' (objects_only tissue) | 'unresolved' (+ transition) | 'all'
+    cp_scale=2,              # each block is enlarged this many times before Cellpose (1, 2 or 3); cost grows with scale^3
+    cp_model=None,           # model name or path; None = the default of the installed Cellpose (version 4: Cellpose-SAM)
+    cp_norm='auto',          # 'local' | 'bright' | 'auto' (local for dense / unresolved, bright for all)
+    cp_invert=False,         # give Cellpose the inverted image (lumens bright)
+    cp_device='auto',        # 'auto' (GPU if Cellpose finds one: CUDA or Apple MPS) | 'cpu'
+    cp_block=128, cp_halo=24,   # block core and overlap (voxels of the scan); halo >= 2 diameters of the cells in question
+    cp_batch=8,              # network tiles per batch (GPU memory)
+    cp_cellprob=0.0,         # Cellpose cell-probability threshold (lower = more and larger cells)
+    cp_flow_smooth=0.0,      # Cellpose 4: smoothing of the 3D flows (raise to 1-2 if cells come out fragmented)
+    cp_min_cover=0.5,        # a classical cell is replaced only if Cellpose cells cover at least this share of it
+    cp_max_blocks=0,         # > 0: trial run on this many blocks (those with most candidate voxels)
 )
 
 
