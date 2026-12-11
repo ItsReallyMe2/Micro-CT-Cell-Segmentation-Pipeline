@@ -347,10 +347,13 @@ def main():
     cand = np.zeros(n0 + 1, bool); cand[1:] = sel & ~t0.oversize.values.astype(bool)
     core, halo = int(cfg['cp_block']), int(cfg['cp_halo'])
     tasks = []
+    full_vox = 0
     for k, c, e in mseg.iter_blocks(shape, core, halo):
-        nv = int(cand[np.asarray(old[c])].sum())
-        if nv:
-            tasks.append((k, c, e, nv))
+        inside = cand[np.asarray(old[c])]; nv = int(inside.sum())
+        if nv:                                       # computed: only the part of the block that holds cells to test, plus the halo
+            ix = [np.flatnonzero(inside.any(axis=tuple(a_ for a_ in range(3) if a_ != ax))) for ax in range(3)]
+            e = tuple(slice(max(c[ax].start + int(i[0]) - halo, 0), min(c[ax].start + int(i[-1]) + 1 + halo, shape[ax])) for ax, i in enumerate(ix))
+            tasks.append((k, c, e, nv)); full_vox += (core + 2 * halo) ** 3
     tasks.sort(key=lambda s: -s[3]); total = len(tasks); cand_vox = sum(s[3] for s in tasks)
     mseg.log(work, f"s02b validate: where = {where}: {int(cand.sum())} of {n0} cells to test ({cand_vox} voxels, "
                    f"{100 * cand_vox / max(float(t0.volume_seg.sum()), 1):.0f} % of all cell voxels) in {total} blocks (core {core}, halo {halo}); "
@@ -378,7 +381,7 @@ def main():
             tiles = sum(sum(np.prod([-(-(s.stop - s.start) * scale // 230) for i, s in enumerate(e) if i != ax]) * (e[ax].stop - e[ax].start) * scale
                             for ax in range(3)) for _, _, e, _ in ctasks)
             mseg.log(work, f'  Cellpose to compute: {len(ctasks)} blocks' + (f' (trial: those with most cells to test, of {total})' if len(ctasks) < total else '')
-                           + f', {ext_vox / 1e6:.0f} million voxels at scale {scale}, about {tiles} network tiles of 256 x 256 '
+                           + f', {ext_vox / 1e6:.0f} million voxels at scale {scale} (blocks are cut down to the tissue to test), about {tiles} network tiles of 256 x 256 '
                              f'(three viewing directions); image: norm {norm}{", inverted" if cfg["cp_invert"] else ""}')
             if not a.estimate:
                 runner = make_runner(cfg)
