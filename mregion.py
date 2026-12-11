@@ -296,6 +296,60 @@ def compare(auto, corr, mask=None):
 # =============================================================================================
 # editing session (used by proofread_napari.py; works without napari, so it can be scripted and tested)
 # =============================================================================================
+# ---------------------------------------------------------------- display colours for label stacks
+def label_palette(n=20):
+    """n colours that stay easy to tell apart when laid half-transparent over the grey image, and their distances
+    (CIELAB, as seen at 40 % opacity over mid grey). Chosen one by one, each the farthest from those already chosen."""
+    import colorsys
+    from skimage.color import rgb2lab
+    cand = np.array([colorsys.hsv_to_rgb(h / 36, s_, v_) for h in range(36) for s_, v_ in ((1, 1), (0.45, 1), (1, 0.62))], np.float32)
+    seen = rgb2lab((0.4 * cand + 0.6 * 0.45)[None])[0]; pick = [0]
+    while len(pick) < min(int(n), len(cand)):
+        pick.append(int(np.linalg.norm(seen[:, None] - seen[pick][None], axis=2).min(1).argmax()))
+    return cand[pick], np.linalg.norm(seen[pick][:, None] - seen[pick][None], axis=2)
+
+
+def label_pairs(lab, reach=2, slab=64):
+    """Pairs (a < b) of labels that lie within `reach` voxels of each other along an axis; computed slab by slab."""
+    n = int(lab.max()) + 1; out = []
+    for z0 in range(0, lab.shape[0], slab):
+        sub = np.asarray(lab[z0:z0 + slab + reach]).astype(np.int64); core = min(slab, lab.shape[0] - z0)
+        for ax in range(3):
+            for st in range(1, reach + 1):
+                a = sub[tuple(slice(0, sub.shape[i] - st) if i == ax else (slice(0, core) if i == 0 else slice(None)) for i in range(3))]
+                b = sub[tuple(slice(st, None) if i == ax else (slice(0, core) if i == 0 else slice(None)) for i in range(3))]
+                m_ = (a != b) & (a > 0) & (b > 0)
+                if m_.any():
+                    out.append(np.unique(np.minimum(a[m_], b[m_]) * n + np.maximum(a[m_], b[m_])))
+    code = np.unique(np.concatenate(out)) if out else np.zeros(0, np.int64)
+    return np.stack([code // n, code % n], 1)
+
+
+def pick_colour(dist, used, count):
+    """Index of the palette colour farthest from the colours `used` by the neighbours; among near-equal ones the least used."""
+    used = np.asarray(used, int)
+    if len(used):
+        s_ = dist[:, used].min(1); ok = np.flatnonzero(s_ >= 0.9 * s_.max())
+    else:
+        ok = np.arange(len(dist))
+    return int(ok[np.argmin(np.asarray(count)[ok])])
+
+
+def neighbour_colours(lab, n_colours=20):
+    """A colour for every label such that cells next to each other never share one and differ as much as the palette
+    allows, so that two cells are not mistaken for one. Returns (palette index per label, -1 where there is no such
+    label; palette RGB; palette distances). The label numbers are not changed: this is for display only."""
+    pal, dist = label_palette(n_colours); pairs = label_pairs(lab); n = int(lab.max()) + 1
+    nb = [[] for _ in range(n)]
+    for a, b in pairs.tolist():
+        nb[a].append(b); nb[b].append(a)
+    idx = np.full(n, -1, np.int32); count = np.zeros(len(pal), np.int64)
+    present = np.flatnonzero(np.bincount(np.asarray(lab).ravel(), minlength=n)); present = present[present > 0]
+    for k in sorted(present.tolist(), key=lambda k_: -len(nb[k_])):          # cells with most neighbours first
+        used = np.unique(idx[nb[k]]); idx[k] = pick_colour(dist, used[used >= 0], count); count[idx[k]] += 1
+    return idx, pal, dist
+
+
 class EditSession:
     """Corrections on the label stack of a package, each one logged and undoable.
     merge(ids)           all cells of the list become the first one

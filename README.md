@@ -268,6 +268,8 @@ Pick cells with Shift + click, then press a button of the panel or its key. Pick
 | Validation on / off (`V`) | Show or hide the cells of the validation methods (only in a validated run) |
 | Save (Ctrl+S) | Writes `labels_corrected.tif`, `edits.json`, `excluded.csv` into the package |
 
+Cells next to each other never get the same or a similar colour, so two cells are not mistaken for one. Only the display changes, not the cell numbers. `python proofread_napari.py WORK/proofread/NAME --napari-colours` shows napari's own colours instead.
+
 ## Stage commands for a finished run
 
 Each stage can be run on its own on an existing work folder, so exports, organs and analysis can change without segmenting again.

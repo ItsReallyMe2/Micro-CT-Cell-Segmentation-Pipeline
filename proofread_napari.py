@@ -2,7 +2,10 @@
 """
 proofread_napari.py - correct the cells of a package by hand (environment.yml).
 
-    python proofread_napari.py PACKAGE        (PACKAGE from:  python s07_proofread.py export ...)
+    python proofread_napari.py PACKAGE [--napari-colours]       (PACKAGE from:  python s07_proofread.py export ...)
+
+Colours: cells next to each other never get the same or a similar colour, so that two cells are not mistaken for one
+(the cell numbers are not changed, only how they are shown). --napari-colours shows napari's own colours instead.
 
 Pick cells with Shift + click (a yellow dot appears). Then use the buttons on the right, or the keys:
   M   merge the picked cells into the first one              (pieces of one cell)
@@ -24,11 +27,12 @@ Afterwards:  python s07_proofread.py import --pkg PACKAGE
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np, pandas as pd
+from scipy import ndimage as ndi
 import mregion
 
 
 class ProofTool:
-    def __init__(self, pkg_dir, viewer):
+    def __init__(self, pkg_dir, viewer, colours=True):
         self.s = mregion.EditSession(pkg_dir); self.v = viewer; self.picks = []; self.dirty = False; self.i = -1
         self.unsaved = False; self.listeners = []; self.last = ''
         try:                                         # second segmentation of s02b_validate.py, if the run has one
@@ -39,7 +43,7 @@ class ProofTool:
         self.review = pd.read_csv(p) if os.path.exists(p) else pd.DataFrame()
         self.image = viewer.add_image(self.s.signal, name='signal', colormap='gray')
         self.seconds = []; self.verdicts = {}                # layers of the validation methods; verdicts[method][cell] = (word, IoU)
-        colours = ('white', 'cyan', 'magenta', 'orange', 'lime')
+        vcol = ('white', 'cyan', 'magenta', 'orange', 'lime')
         for i, (name, path) in enumerate(vfiles):
             import tifffile
             val = tifffile.imread(path)
@@ -48,10 +52,10 @@ class ProofTool:
             lay = viewer.add_labels(val, name=name, opacity=1.0); lay.contour = 1; lay.editable = False
             try:                                     # one colour per method, so that they are not mistaken for the cells to correct
                 from napari.utils.colormaps import DirectLabelColormap
-                lay.colormap = DirectLabelColormap(color_dict={0: 'transparent', None: colours[i % len(colours)]})
+                lay.colormap = DirectLabelColormap(color_dict={0: 'transparent', None: vcol[i % len(vcol)]})
             except Exception:
                 pass
-            self.seconds.append((name, lay, colours[i % len(colours)]))
+            self.seconds.append((name, lay, vcol[i % len(vcol)]))
         ca = os.path.join(pkg_dir, 'cells_auto.csv')
         if self.seconds and os.path.exists(ca) and self.s.pkg.source == 'auto':      # numbers of corrected cells differ from the automatic ones
             c = pd.read_csv(ca)
@@ -62,6 +66,13 @@ class ProofTool:
         self.cells = viewer.add_labels(self.s.lab, name='cells', opacity=0.4)
         self.dots = viewer.add_points(np.zeros((0, 3)), name='picks', size=3, face_color='yellow')
         viewer.layers.selection.active = self.cells
+        self.cidx = None                                     # cell -> index of its colour; None = napari's own colours
+        if colours:
+            try:
+                idx, self.pal, self.cdist = mregion.neighbour_colours(self.s.lab)
+                self.cidx = {int(k): int(idx[k]) for k in self.s.box if idx[k] >= 0}; self._show_colours()
+            except Exception as e:
+                self.cidx = None; print(f"cell colours: napari's own are used ({e})", flush=True)
         self.cells.events.paint.connect(self._painted)
         self.status(f'{len(self.s.box)} cells loaded ({self.s.pkg.source} labels); {len(self.review)} on the review list; '
                     + ('validation shown as outlines (V hides them): ' + ', '.join(f'{n} {col}' for n, _, col in self.seconds) if self.seconds else vmsg))
@@ -88,8 +99,36 @@ class ProofTool:
         for f in self.listeners:
             f()
 
+    def _show_colours(self):
+        from napari.utils.colormaps import DirectLabelColormap
+        d = {k: np.append(self.pal[c], 1.0).astype(np.float32) for k, c in self.cidx.items()}
+        d[0] = np.zeros(4, np.float32); d[None] = np.ones(4, np.float32)
+        self.cells.colormap = DirectLabelColormap(color_dict=d)
+
+    def _fix_colours(self, ids):
+        """After a correction: new cells get a colour, and a cell that now touches one of its own colour gets another."""
+        if self.cidx is None:
+            return
+        count = np.bincount(list(self.cidx.values()), minlength=len(self.pal)); changed = False
+        for k in dict.fromkeys(int(i) for i in ids):
+            if k not in self.s.box:
+                continue
+            sl = tuple(slice(max(q.start - 2, 0), q.stop + 2) for q in self.s.box[k]); sub = self.s.lab[sl]; own = sub == k
+            if not own.any():
+                continue
+            near = np.unique(sub[ndi.binary_dilation(own, iterations=2) & ~own]).tolist()
+            used = sorted({self.cidx[j] for j in near if j > 0 and j in self.cidx})
+            if k not in self.cidx or self.cidx[k] in used:
+                self.cidx[k] = mregion.pick_colour(self.cdist, used, count); count[self.cidx[k]] += 1; changed = True
+        if changed:
+            self._show_colours()
+
     def _painted(self, event=None):
         self.dirty = True; self.unsaved = True
+        k = int(self.cells.selected_label)
+        if self.cidx is not None and k > 0 and k not in self.cidx:       # a new number painted by hand: give it a colour now
+            self.cidx[k] = mregion.pick_colour(self.cdist, [], np.bincount(list(self.cidx.values()), minlength=len(self.pal)))
+            self._show_colours()
 
     def outlines(self):
         """Cells as outlines (the image stays visible inside them) or filled."""
@@ -100,6 +139,9 @@ class ProofTool:
     def _sync(self):
         if self.dirty:
             self.s.rescan(); self.dirty = False
+            if self.cidx is not None:                        # cells drawn or changed by hand since the last correction
+                k = int(self.cells.selected_label)
+                self._fix_colours([j for j in self.s.box if j not in self.cidx] + ([k] if k in self.s.box else []))
 
     def pick(self, pos):
         idx = tuple(int(round(c)) for c in pos)
@@ -121,9 +163,12 @@ class ProofTool:
         self.clear(); self.cells.refresh(); self.status(msg)
 
     def _run(self, fn):
-        self._sync()
+        self._sync(); ids = [k for k, _ in self.picks]
         try:
-            msg = fn(); self.unsaved = True; self._done(msg)
+            msg = fn(); self.unsaved = True
+            if self.cidx is not None:
+                self._fix_colours(ids + [j for j in self.s.box if j not in self.cidx])
+            self._done(msg)
         except ValueError as e:
             self.status(f'not done: {e}')
 
@@ -144,7 +189,11 @@ class ProofTool:
         self._run(go)
 
     def undo(self):
-        self._sync(); ok = self.s.undo(); self.unsaved = self.unsaved or ok; self._done('undone' if ok else 'nothing to undo')
+        self._sync(); sl = self.s._undo[-1][0] if self.s._undo else None
+        ok = self.s.undo(); self.unsaved = self.unsaved or ok
+        if ok and self.cidx is not None:                     # the cells that came back keep their colours unless they now clash
+            self._fix_colours(np.unique(self.s.lab[sl]).tolist())
+        self._done('undone' if ok else 'nothing to undo')
 
     def save(self):
         n = self.s.save(); self.unsaved = False; self.status(f'saved labels_corrected.tif ({len(self.s.box)} cells, {n} logged corrections, {len(self.s.excluded)} excluded)')
@@ -172,10 +221,10 @@ HELP = ('<b>1. Pick</b>: Shift + click inside a cell (yellow dot).<br>'
         '<b>4. Save</b> often (Ctrl+S).')
 
 
-def main(pkg_dir):
+def main(pkg_dir, colours=True):
     import napari
     from magicgui.widgets import Container, PushButton, Label
-    v = napari.Viewer(title=f'clean-up: {pkg_dir}'); tool = ProofTool(pkg_dir, v)
+    v = napari.Viewer(title=f'clean-up: {pkg_dir}'); tool = ProofTool(pkg_dir, v, colours=colours)
 
     def on_click(viewer, event):                 # on the viewer: works whichever layer is selected
         if 'Shift' in event.modifiers:
@@ -213,6 +262,7 @@ def main(pkg_dir):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
+    args = [a for a in sys.argv[1:] if a != '--napari-colours']
+    if len(args) != 1 or args[0].startswith('--'):
         raise SystemExit(__doc__)
-    main(sys.argv[1])
+    main(args[0], colours='--napari-colours' not in sys.argv[1:])
