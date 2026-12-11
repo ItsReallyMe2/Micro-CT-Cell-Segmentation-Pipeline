@@ -267,10 +267,10 @@ PIPELINE_DEFAULTS = dict(
     max_lumen_radius=20.0,   # voxels; a wider lumen is an air cavity, not a cell -> flagged oversize
     surface_area=True,
     # --- optional second opinion (s02b_validate.py): cells are scored against Cellpose or another tool's labels
-    validate='none',         # 'none' | 'unresolved' (objects_only + transition tissue) | 'dense' (objects_only) | 'all'
+    validate='none',         # 'none' | 'clear' (transition + walls_resolved) | 'unresolved' (objects_only + transition) | 'dense' | 'all'
     cp_scale=2,              # each block is enlarged this many times before Cellpose (1, 2 or 3); cost grows with scale^3
     cp_model=None,           # model name or path; None = the default of the installed Cellpose (version 4: Cellpose-SAM)
-    cp_norm='auto',          # 'local' | 'bright' | 'auto' (local for dense / unresolved, bright for all)
+    cp_norm='auto',          # 'local' | 'bright' | 'auto' (bright for clear / all, local for dense / unresolved)
     cp_invert=False,         # give Cellpose the inverted image (lumens bright)
     cp_device='auto',        # 'auto' (GPU if Cellpose finds one: CUDA or Apple MPS) | 'cpu'
     cp_block=128, cp_halo=24,   # block core and overlap (voxels of the scan); halo >= 2 diameters of the cells in question

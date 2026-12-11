@@ -6,7 +6,7 @@
 #                    [--tight-mask-level F] [--tight-mask-trim N] [--tight-mask-width W] [--dark-cell-share S]
 #                    [--stop-after-masks] [--organs KITDIR] [--crop z0:z1,y0:y1,x0:x1] [--mask-signal]
 #                    [--proofread | --no-proofread]
-#                    [--validate [unresolved|dense|all]] [--validate-scale 1|2|3] [--validate-max-blocks N]
+#                    [--validate [clear|unresolved|dense|all]] [--validate-scale 1|2|3] [--validate-max-blocks N]
 #
 # Part of the scan only (default: whole file):
 #   --crop 1000:1700,130:800,200:900   process only this box (voxels: slices, rows, columns); positions in all outputs
@@ -21,9 +21,10 @@
 #   --proofread                     also without --organs: one package per automatic piece of at least 200 cells
 #   --no-proofread                  write no packages
 # Second opinion (default: off; needs a GPU to be practical):
-#   --validate                      after the segmentation, Cellpose segments the dense and transition tissue as well and every
-#                                   cell there gets a verdict (val_agreement in cells.csv: match, split, merged, not_found,
-#                                   partial). Nothing is replaced. `--validate dense` or `--validate all` choose other tissue
+#   --validate                      after the segmentation, Cellpose segments the larger cells as well (transition tissue and
+#                                   tissue with resolved walls) and every cell there gets a verdict (val_agreement in
+#                                   cells.csv: match, split, merged, not_found, partial). Nothing is replaced.
+#                                   `--validate unresolved`, `dense` or `all` choose other tissue
 #   --validate-scale S              enlargement of the image before Cellpose (default 2; cost grows with S^3)
 #   --validate-max-blocks N         trial on the N blocks with most cells to test
 #   other settings (model, normalisation, CPU) and labels from another tool: see README, "Validation"
@@ -57,7 +58,7 @@ while [ $# -gt 0 ]; do
         --skip-volumes) SKIP=1; shift ;;
         --tight-mask)      TIGHT=1; shift ;;
         --tight-mask-level|--tight-mask-trim|--tight-mask-width|--dark-cell-share|--crop) [ $# -ge 2 ] || usage 2; EXTRA+=("$1" "$2"); shift 2 ;;
-        --validate) if [ $# -ge 2 ] && [[ "$2" =~ ^(unresolved|dense|all)$ ]]; then EXTRA+=("$1" "$2"); shift 2; else EXTRA+=("$1" unresolved); shift; fi ;;
+        --validate) if [ $# -ge 2 ] && [[ "$2" =~ ^(clear|unresolved|dense|all)$ ]]; then EXTRA+=("$1" "$2"); shift 2; else EXTRA+=("$1" clear); shift; fi ;;
         --validate-scale|--validate-max-blocks) [ $# -ge 2 ] || usage 2; EXTRA+=("$1" "$2"); shift 2 ;;
         --drop-dark-cells) NODARK=1; shift ;;
         --stop-after-masks) STOP=1; shift ;;

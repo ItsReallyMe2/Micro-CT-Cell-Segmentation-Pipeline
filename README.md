@@ -39,7 +39,7 @@ A full run is five steps, plus an optional validation; only steps 2 and 3 and th
    bash run_all.sh SCAN.tif WORK --tight-mask --organs WORK/organs --mask-signal --crop Z0:Z1,Y0:Y1,X0:X1
    ```
 
-   **Validation (optional).** Add `--validate` to the command of step 3, or run it afterwards on the finished folder. Cellpose segments the dense and transition tissue a second time and every cell there gets a verdict; the cells themselves are not changed. Cells the two methods disagree on are put on the review lists used in step 4. See "Validation with Cellpose" below.
+   **Validation (optional).** Add `--validate` to the command of step 3, or run it afterwards on the finished folder. Cellpose segments the larger cells a second time (transition tissue and tissue with resolved walls) and every cell there gets a verdict; the cells themselves are not changed. Cells the two methods disagree on are put on the review lists used in step 4. See "Validation with Cellpose" below.
 
    ```
    python s02b_validate.py --work WORK
@@ -83,7 +83,7 @@ bash run_all.sh SCAN.tif WORK [CONFIG.json] [flags]
 | `--tight-mask-width W` | Minimum width in voxels of a channel the outside may enter. | 4 |
 | `--drop-dark-cells` | Leave cells flagged `dark_cell` out of the exported stacks. | kept |
 | `--dark-cell-share S` | Bright share below which a cell reaching the outside is flagged `dark_cell`. | 0.2 |
-| `--validate` | Second opinion: Cellpose also segments the dense and transition tissue, and every cell there gets a verdict. Nothing is replaced. `--validate dense` or `--validate all` choose other tissue. See "Validation with Cellpose" below. | off |
+| `--validate` | Second opinion: Cellpose also segments the larger cells (transition tissue and tissue with resolved walls), and every cell there gets a verdict. Nothing is replaced. `--validate unresolved`, `--validate dense` or `--validate all` choose other tissue. See "Validation with Cellpose" below. | off |
 | `--validate-scale S` | Enlargement of the image before Cellpose: 1, 2 or 3. Cost grows with S cubed. | 2 |
 | `--validate-max-blocks N` | Trial: validate only the N blocks with most cells to test. | all blocks |
 | `--peel-mode layers` with `--peel N` | Leave the N outermost cell layers out of the stacks (whole cells). | no peeling |
@@ -97,7 +97,7 @@ bash run_all.sh SCAN.tif WORK [CONFIG.json] [flags]
 
 ## Validation with Cellpose
 
-The validation step checks the pipeline's cells against a second segmentation made by [Cellpose](https://github.com/MouseLand/cellpose). Nothing is replaced: the labels stay as they are, and every tested cell gets a verdict. By default it covers the dense and transition tissue, where the pipeline has least to go on.
+The validation step checks the pipeline's cells against a second segmentation made by [Cellpose](https://github.com/MouseLand/cellpose). Nothing is replaced: the labels stay as they are, and every tested cell gets a verdict. By default it covers the larger cells: transition tissue and tissue with resolved walls. This is the tissue Cellpose works well on, and where the watershed tends to cut one large cell into several (verdict `merged`). The dense tissue can be tested with `--where dense` or `--where unresolved`, but expect little there: its walls are barely above the noise for any method.
 
 ### Before the first run
 
@@ -119,7 +119,7 @@ The validation step checks the pipeline's cells against a second segmentation ma
    python s02b_validate.py --work WORK --max-blocks 2
    ```
 
-3. **Full run.** All of the dense and transition tissue.
+3. **Full run.** All of the chosen tissue.
 
    ```
    python s02b_validate.py --work WORK
@@ -175,11 +175,11 @@ Agreement is supporting evidence, not proof: all methods read the same image, so
 
 | Option | What it does | Default |
 | --- | --- | --- |
-| `--where unresolved`, `dense` or `all` | Tissue to test: dense and transition, dense only, or every cell | `unresolved` |
+| `--where clear`, `unresolved`, `dense` or `all` | Tissue to test: transition and resolved walls, dense and transition, dense only, or every cell | `clear` |
 | `--scale 1`, `2` or `3` | Enlargement of the image before Cellpose, so small cells reach the size Cellpose works at. Scale 2 costs 8 times as much as scale 1. | 2 |
 | `--max-blocks N` | Trial on the N blocks with most cells to test | all blocks |
 | `--estimate` | Print the workload and stop | off |
-| `--norm local` or `bright` | `local` stretches the local texture to the full range; `bright` scales to the local bright level | `local`, and `bright` with `--where all` |
+| `--norm local` or `bright` | `local` stretches the local texture to the full range; `bright` scales to the local bright level | `bright`, and `local` with `--where dense` or `unresolved` |
 | `--invert` | Give Cellpose the inverted image (lumens bright) | off |
 | `--cellprob X` | Cellpose cell-probability threshold. Lower values, for example -2, give more and larger cells; use it when Cellpose finds too few. | 0 |
 | `--model NAME` | Cellpose model name or path | default of the installed Cellpose |
@@ -190,7 +190,7 @@ Agreement is supporting evidence, not proof: all methods read the same image, so
 | `--forget NAME` | Remove a method of an earlier run | none |
 | `--no-update` | Leave `cells.csv` and the clean-up packages as they are | they are updated |
 
-`run_all.sh` takes `--validate [unresolved|dense|all]`, `--validate-scale S` and `--validate-max-blocks N`; the other settings go into the config file as `cp_norm`, `cp_invert`, `cp_model` and `cp_device`. Cellpose runs on blocks of 128 voxels plus a 24-voxel overlap, one at a time, so memory does not grow with the scan. Further config keys: `cp_block`, `cp_halo`, `cp_batch`, `cp_cellprob`, `cp_flow_smooth`.
+`run_all.sh` takes `--validate [clear|unresolved|dense|all]`, `--validate-scale S` and `--validate-max-blocks N`; the other settings go into the config file as `cp_norm`, `cp_invert`, `cp_model` and `cp_device`. Cellpose runs on blocks of 128 voxels plus a 24-voxel overlap, one at a time, so memory does not grow with the scan. Further config keys: `cp_block`, `cp_halo`, `cp_batch`, `cp_cellprob`, `cp_flow_smooth`.
 
 ### If something goes wrong
 
@@ -275,7 +275,7 @@ Each stage can be run on its own on an existing work folder, so exports, organs 
 
 | Command | What it does | Options |
 | --- | --- | --- |
-| `python s02b_validate.py --work WORK` | Scores the cells against Cellpose or another tool's labels; updates `cells.csv` and the review lists | `--where unresolved/dense/all`, `--labels NAME=FILE`, `--cellpose`, `--name NAME`, `--forget NAME`, `--scale 1/2/3`, `--norm local/bright`, `--invert`, `--model NAME`, `--cpu`, `--max-blocks N`, `--estimate`, `--no-update` |
+| `python s02b_validate.py --work WORK` | Scores the cells against Cellpose or another tool's labels; updates `cells.csv` and the review lists | `--where clear/unresolved/dense/all`, `--labels NAME=FILE`, `--cellpose`, `--name NAME`, `--forget NAME`, `--scale 1/2/3`, `--norm local/bright`, `--invert`, `--model NAME`, `--cpu`, `--max-blocks N`, `--estimate`, `--no-update` |
 | `python s04_export.py --work WORK` | Writes the stacks again, for example with another peel setting | `--skip-volumes`, `--mask-signal [N]`, `--min-cells 20`, `--peel-mode none/layers/depth`, `--peel N`, `--peel-air`, `--peel-class`, `--peel-max-tier K`, `--peeled-volume`, `--drop-dark-cells` |
 | `python s06_organs.py prepare --work WORK` | Writes the organ kit `WORK/organs` for the organ tool | `--kit DIR` |
 | `python s06_organs.py apply --work WORK` | Gives every cell the name of its organ | `--kit DIR`, `--write-cells` (also rewrites `cells.csv` with the names) |

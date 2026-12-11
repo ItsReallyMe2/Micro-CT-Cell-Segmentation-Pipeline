@@ -8,7 +8,9 @@ integer per cell, 0 = no cell). Several methods can be used: give --labels more 
 Cellpose as well, or run this step again later with another method. Methods are kept until they are replaced by a
 run with the same name or removed with --forget NAME.
 
-  where   unresolved  cells whose wall class is objects_only or transition       <- default
+  where   clear       cells whose wall class is transition or walls_resolved     <- default: the larger cells with
+                      visible walls, the tissue Cellpose works well on and where the watershed tends to cut cells up
+          unresolved  objects_only or transition
           dense       objects_only only
           all         every cell (oversize objects = air spaces are never tested)
 
@@ -34,7 +36,7 @@ keeps the Cellpose cells whose centre lies in its core.
 After scoring, cells.csv is updated in place and the clean-up packages get the methods' cells and a review list that
 names the cells a method disagrees with (corrections in a package are not touched).
 
-Usage:  python s02b_validate.py --work WORKDIR [--where unresolved|dense|all]
+Usage:  python s02b_validate.py --work WORKDIR [--where clear|unresolved|dense|all]
                                 [--labels NAME=FILE ...] [--cellpose] [--forget NAME ...]
                                 [--scale 1|2|3] [--model NAME] [--norm local|bright] [--invert] [--cellprob X] [--cpu] [--name NAME]
                                 [--max-blocks N] [--estimate] [--no-update]
@@ -51,7 +53,7 @@ import numpy as np, pandas as pd
 from scipy import ndimage as ndi
 import mseg
 
-WHERE = ('unresolved', 'dense', 'all')
+WHERE = ('clear', 'unresolved', 'dense', 'all')
 SEVERITY = ['not_found', 'merged', 'split', 'partial', 'match']        # most serious first
 ORDER = ['match', 'split', 'merged', 'partial', 'not_found']
 
@@ -307,8 +309,8 @@ def main():
                      ('cp_device', 'cpu' if a.cpu else None), ('cp_max_blocks', a.max_blocks), ('cp_cellprob', a.cellprob)):
         if val is not None:
             cfg[key] = val
-    where = cfg['validate'] if cfg['validate'] in WHERE else 'unresolved'
-    scale = int(cfg['cp_scale']); norm = cfg['cp_norm'] if cfg['cp_norm'] in ('local', 'bright') else ('bright' if where == 'all' else 'local')
+    where = cfg['validate'] if cfg['validate'] in WHERE else 'clear'
+    scale = int(cfg['cp_scale']); norm = cfg['cp_norm'] if cfg['cp_norm'] in ('local', 'bright') else ('local' if where in ('dense', 'unresolved') else 'bright')
     P = lambda name: os.path.join(work, name)
     back = [P(n_.replace('.', '_classical.')) for n_ in ('labels.npy', 'cells_seg.csv', 'cell_rep.npy')]
     if all(os.path.exists(b_) for b_ in back):          # left by the earlier replace mode of this stage: put the pipeline's own cells back
@@ -344,7 +346,7 @@ def main():
     # ---- cells to test: by the wall class at the representative point, as s03 assigns the class of a cell
     resp4 = np.load(P('resp4.npy'), mmap_mode='r'); q = np.minimum(rep0[1:] // 4, np.array(resp4.shape) - 1)
     resp = np.asarray(resp4)[q[:, 0], q[:, 1], q[:, 2]]; th = cfg['class_thresholds']
-    sel = np.ones(n0, bool) if where == 'all' else (resp < th[0] if where == 'dense' else resp <= th[1])
+    sel = {'all': np.ones(n0, bool), 'dense': resp < th[0], 'unresolved': resp <= th[1], 'clear': resp >= th[0]}[where]
     cand = np.zeros(n0 + 1, bool); cand[1:] = sel & ~t0.oversize.values.astype(bool)
     core, halo = int(cfg['cp_block']), int(cfg['cp_halo'])
     tasks = []

@@ -39,8 +39,8 @@ def main():
     ap.add_argument('--tight-mask-width', type=float, help='--tight-mask: minimum channel width in voxels for unlimited advance (default 4); implies --tight-mask')
     ap.add_argument('--dark-cell-share', type=float, help='verification: bright share below which a cell reaching the outside is flagged dark_cell (default 0.2)')
     ap.add_argument('--drop-dark-cells', action='store_true', help='leave cells flagged dark_cell (space between organs, not tissue) out of the exported stacks')
-    ap.add_argument('--validate', nargs='?', const='unresolved', choices=('unresolved', 'dense', 'all'),
-                    help='second opinion by Cellpose on this tissue (default: unresolved = dense and transition tissue); see s02b_validate.py')
+    ap.add_argument('--validate', nargs='?', const='clear', choices=('clear', 'unresolved', 'dense', 'all'),
+                    help='second opinion by Cellpose on this tissue (default: clear = transition tissue and tissue with resolved walls); see s02b_validate.py')
     ap.add_argument('--validate-scale', type=int, choices=(1, 2, 3), help='enlargement of the image before Cellpose (default 2)')
     ap.add_argument('--validate-max-blocks', type=int, help='trial: validate only this many blocks')
     a = ap.parse_args()
@@ -69,8 +69,8 @@ def main():
     for key, val in (('validate', a.validate), ('cp_scale', a.validate_scale), ('cp_max_blocks', a.validate_max_blocks)):
         if val is not None:
             cfg[key] = val
-    if cfg['validate'] not in ('none', 'unresolved', 'dense', 'all'):
-        raise SystemExit(f"validate must be none, unresolved, dense or all (got {cfg['validate']!r})")
+    if cfg['validate'] not in ('none', 'clear', 'unresolved', 'dense', 'all'):
+        raise SystemExit(f"validate must be none, clear, unresolved, dense or all (got {cfg['validate']!r})")
     if a.peel_class:
         cfg['peel_class'] = a.peel_class
     if a.peel_max_tier is not None:
