@@ -38,6 +38,44 @@ def write_tif16(path, arr, vs=1.0):
                      metadata=dict(spacing=vs, unit='um', axes='ZYX'))
 
 
+VAL_KEEP = ('val_agreement', 'val_iou', 'val_cover', 'val_n_cells')
+
+
+def ensure_validation(pkg_dir, work=None):
+    """Brings the second segmentation of s02b_validate.py into a package, if the work folder has one: the part of
+    labels_validation.npy that lies in the package's box (labels_validation.tif), the verdicts (val_ columns of
+    cells_auto.csv) and a review list that names the cells the second method disagrees with. Corrections in the
+    package are not touched. Returns (path of labels_validation.tif or None, message)."""
+    import tifffile
+    meta = json.load(open(os.path.join(pkg_dir, 'meta.json'))); work = work or meta.get('source_work')
+    out = os.path.join(pkg_dir, 'labels_validation.tif'); have = out if os.path.exists(out) else None
+    src = os.path.join(work, 'labels_validation.npy') if work else None
+    if not src or not os.path.exists(src) or not os.path.exists(os.path.join(work, 'cells_seg.csv')):
+        return have, ('second segmentation of the package' if have else 'no validation found')
+    if have and os.path.getmtime(out) >= os.path.getmtime(src):
+        return have, 'second segmentation of the package'
+    V = np.load(src, mmap_mode='r'); box = tuple(slice(int(o), int(o) + int(n)) for o, n in zip(meta['origin_zyx'], meta['shape']))
+    pc = os.path.join(pkg_dir, 'cells_auto.csv'); ts = pd.read_csv(os.path.join(work, 'cells_seg.csv'))
+    if any(b.stop > s for b, s in zip(box, V.shape)) or 'val_agreement' not in ts or not os.path.exists(pc):
+        return have, 'the validation in the work folder does not fit this package'
+    c = pd.read_csv(pc).drop(columns=[k for k in VAL_KEEP if k in pd.read_csv(pc, nrows=0).columns])
+    chk = c[~c.box_cut.astype(bool)].merge(ts[['label', 'volume_seg']], on='label', how='left')
+    if len(chk) == 0 or (chk.volume_vox == chk.volume_seg).mean() < 0.95:     # the folder was segmented again since this package was made
+        return have, 'the work folder was segmented again since this package was made: export the package again to see the validation'
+    try:
+        tifffile.imwrite(out, np.ascontiguousarray(V[box]).astype(np.uint32), compression='zlib')
+    except Exception:
+        tifffile.imwrite(out, np.ascontiguousarray(V[box]).astype(np.uint32))
+    c = c.merge(ts[['label'] + [k for k in VAL_KEEP if k in ts]], on='label', how='left'); c.to_csv(pc, index=False)
+    review_list(c).to_csv(os.path.join(pkg_dir, 'review_list.csv'), index=False)
+    try:
+        meta['validation_method'] = json.load(open(os.path.join(work, 'manifest.json'))).get('validation', {}).get('method')
+        json.dump(meta, open(os.path.join(pkg_dir, 'meta.json'), 'w'), indent=1)
+    except Exception:
+        pass
+    return out, 'second segmentation taken from the work folder'
+
+
 def read_labels(path):
     import tifffile
     a = tifffile.imread(path)

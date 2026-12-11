@@ -158,7 +158,7 @@ Three more columns give the numbers behind the verdict: `val_iou` (the best over
 
 ### Using the verdicts
 
-- **In the clean-up tool.** Open a package as usual (`python proofread_napari.py WORK/proofread/NAME`) and press `N`. Cells Cellpose disagrees with come up with a reason such as "second method disagrees: it sees several cells here". Judge each by eye, then merge, split, exclude or leave it.
+- **In the clean-up tool.** Open a package as usual (`python proofread_napari.py WORK/proofread/NAME`). The tool loads the Cellpose cells itself and shows them as white outlines in the layer `second method`; `V` hides and shows them. Press `N`: cells Cellpose disagrees with come up with a reason such as "second method disagrees: it sees several cells here". When you pick a cell, the panel shows Cellpose's verdict for it. Judge each by eye, then merge, split, exclude or leave it. Packages that already hold corrections get the outlines and the new review list too; their corrections are not touched.
 - **In the analysis.** Filter `cells.csv` on `val_agreement == "match"` for cells both methods support, or compare results with and without that filter.
 - **As a statement about the scan.** The match rate per tissue class shows where the scan resolves cells and where it does not.
 
@@ -246,6 +246,7 @@ Pick cells with Shift + click, then press a button of the panel or its key. Pick
 | Clear picks (`C`), Undo (`U`) | Drop the picks; take back the last correction |
 | Next / Previous suspicious cell (`N`, `P`) | Jump through the review list, most suspicious first |
 | Outlines / filled (`O`) | Show cells as outlines or filled |
+| Second method on / off (`V`) | Show or hide the cells of the validation (only in a validated run) |
 | Save (Ctrl+S) | Writes `labels_corrected.tif`, `edits.json`, `excluded.csv` into the package |
 
 ## Stage commands for a finished run

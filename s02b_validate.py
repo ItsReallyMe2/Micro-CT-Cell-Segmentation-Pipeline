@@ -350,6 +350,12 @@ def main():
         c.to_csv(P('cells.csv'), index=False); mseg.log(work, '  cells.csv updated')
         if os.path.isdir(P('proofread')):
             subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 's07_proofread.py'), 'export-all', '--work', work], check=False)
+            import mregion                          # packages that hold corrections were left as they are: they get the second
+            done = []                               # segmentation and the new review list too, their corrections stay
+            for d in sorted(os.listdir(P('proofread'))):
+                if os.path.exists(os.path.join(P('proofread'), d, 'meta.json')) and mregion.ensure_validation(os.path.join(P('proofread'), d), work)[0]:
+                    done.append(d)
+            mseg.log(work, f'  second segmentation and review lists in the clean-up packages: {", ".join(done) if done else "none"}')
     else:
         mseg.log(work, '  cells.csv not found: run s03_measure.py to carry the verdicts into the cell table')
 

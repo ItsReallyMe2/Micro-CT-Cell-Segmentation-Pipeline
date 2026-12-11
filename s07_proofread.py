@@ -82,6 +82,10 @@ def export(a):
     c = c.merge(t[['label', 'evidence_tier', 'persistence', 'n_pieces', 'organ'] + [k_ for k_ in ('val_agreement', 'val_iou') if k_ in t]], on='label', how='left')
     c.to_csv(os.path.join(out, 'cells_auto.csv'), index=False)
     r = mregion.review_list(c); r.to_csv(os.path.join(out, 'review_list.csv'), index=False)
+    if os.path.exists(os.path.join(out, 'labels_validation.tif')):
+        os.remove(os.path.join(out, 'labels_validation.tif'))
+    if mregion.ensure_validation(out, work)[0]:          # second segmentation of s02b_validate.py, if there is one
+        r = pd.read_csv(os.path.join(out, 'review_list.csv'))
     for f in ('labels_corrected.tif', 'edits.json', 'excluded.csv', 'cells_corrected.csv', 'accuracy.json', 'accuracy_by_class.csv'):
         if os.path.exists(os.path.join(out, f)):
             os.remove(os.path.join(out, f))          # a new export starts a new clean-up
