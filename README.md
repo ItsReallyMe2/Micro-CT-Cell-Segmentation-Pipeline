@@ -9,6 +9,7 @@ One conda environment, `meristem`, runs everything: `run_all.sh`, every stage sc
 ```
 git clone https://github.com/ItsReallyMe2/Micro-CT-Cell-Segmentation-Pipeline.git
 cd Micro-CT-Cell-Segmentation-Pipeline
+git checkout cellpose          # this branch: the pipeline plus the validation step
 conda env create -f environment.yml
 conda activate meristem
 ```
@@ -17,7 +18,7 @@ Input is one single-channel TIFF stack with isotropic voxels, 8-bit. Use a new w
 
 ## The run, in order
 
-A full run is five steps; only steps 2 and 3 compute, the others are done at the screen. `SCAN.tif` is the scan and `WORK` a new work folder.
+A full run is five steps, plus an optional validation; only steps 2 and 3 and the validation compute, the others are done at the screen. `SCAN.tif` is the scan and `WORK` a new work folder.
 
 1. **Crop (optional).** Drag a box over the part of the scan to process. Ctrl+S prints the `--crop` option for the next commands.
 
@@ -36,6 +37,12 @@ A full run is five steps; only steps 2 and 3 compute, the others are done at the
 
    ```
    bash run_all.sh SCAN.tif WORK --tight-mask --organs WORK/organs --mask-signal --crop Z0:Z1,Y0:Y1,X0:X1
+   ```
+
+   **Validation (optional).** Add `--validate` to the command of step 3, or run it afterwards on the finished folder. Cellpose segments the dense and transition tissue a second time and every cell there gets a verdict; the cells themselves are not changed. Cells the two methods disagree on are put on the review lists used in step 4. See "Validation with Cellpose" below.
+
+   ```
+   python s02b_validate.py --work WORK
    ```
 
 4. **Clean-up, one organ at a time.** Correct the cells in the window and save, then import. Repeat for each organ you want to clean; `SAM` stands for the organ's name.
@@ -76,7 +83,7 @@ bash run_all.sh SCAN.tif WORK [CONFIG.json] [flags]
 | `--tight-mask-width W` | Minimum width in voxels of a channel the outside may enter. | 4 |
 | `--drop-dark-cells` | Leave cells flagged `dark_cell` out of the exported stacks. | kept |
 | `--dark-cell-share S` | Bright share below which a cell reaching the outside is flagged `dark_cell`. | 0.2 |
-| `--validate` | Second opinion: Cellpose also segments the dense and transition tissue, and every cell there gets a verdict. Nothing is replaced. `--validate dense` or `--validate all` choose other tissue. See "Validation" below. | off |
+| `--validate` | Second opinion: Cellpose also segments the dense and transition tissue, and every cell there gets a verdict. Nothing is replaced. `--validate dense` or `--validate all` choose other tissue. See "Validation with Cellpose" below. | off |
 | `--validate-scale S` | Enlargement of the image before Cellpose: 1, 2 or 3. Cost grows with S cubed. | 2 |
 | `--validate-max-blocks N` | Trial: validate only the N blocks with most cells to test. | all blocks |
 | `--peel-mode layers` with `--peel N` | Leave the N outermost cell layers out of the stacks (whole cells). | no peeling |
@@ -88,50 +95,103 @@ bash run_all.sh SCAN.tif WORK [CONFIG.json] [flags]
 
 `CONFIG.json` is an optional third argument that overrides parameters, for example the file the crop tool saves or `{"voxel_size_um": VALUE}`. `bash run_all.sh --help` prints the flags.
 
-## Validation: a second opinion on the cells
+## Validation with Cellpose
 
-The validation step compares the pipeline's cells with a second, independent segmentation. Nothing is replaced: the labels stay as they are, and every tested cell gets a verdict. By default the second segmentation is made by [Cellpose](https://github.com/MouseLand/cellpose) and covers the dense and transition tissue, where the pipeline has least to go on.
+The validation step checks the pipeline's cells against a second segmentation made by [Cellpose](https://github.com/MouseLand/cellpose). Nothing is replaced: the labels stay as they are, and every tested cell gets a verdict. By default it covers the dense and transition tissue, where the pipeline has least to go on.
 
-In a new run it is one flag:
+### Before the first run
+
+- **Environment.** Cellpose and PyTorch are installed by `environment.yml` of this branch. An environment made from the `main` branch does not have them: remove it and create it again from this branch.
+- **GPU.** A GPU is needed in practice: an NVIDIA GPU on Linux or the Apple GPU on a Mac. It is used automatically. On a CPU one block takes hours.
+- **Model.** Cellpose downloads its model (about 1.2 GB) the first time it runs, so that machine needs internet access once. The model is kept in `~/.cellpose/models`.
+
+### How to run it
+
+1. **See how much there is to compute.** This prints the number of cells to test, blocks and network tiles, and stops.
+
+   ```
+   python s02b_validate.py --work WORK --estimate
+   ```
+
+2. **Trial on two blocks.** Check the third log line: `device cuda:0` is an NVIDIA GPU, `device mps` the Apple GPU. If it says `device cpu`, stop the run; no GPU was found. After the first block the log gives the time left, which tells you how long the full run will take.
+
+   ```
+   python s02b_validate.py --work WORK --max-blocks 2
+   ```
+
+3. **Full run.** All of the dense and transition tissue.
+
+   ```
+   python s02b_validate.py --work WORK
+   ```
+
+The command updates `WORK/cells.csv` itself and writes the clean-up packages again, so their review lists include the cells Cellpose disagrees with. Packages that hold your corrections are left untouched. Running it again replaces the earlier verdicts.
+
+In a new run, the flag `--validate` of `run_all.sh` does the same after the segmentation:
 
 ```
 bash run_all.sh SCAN.tif WORK --tight-mask --organs WORK/organs --mask-signal --validate
 ```
 
-On a finished run it is one command. It updates `cells.csv` and the review lists of the clean-up packages itself:
+### What you get
 
-```
-python s02b_validate.py --work WORK --estimate          # how much there is to compute
-python s02b_validate.py --work WORK --max-blocks 2      # trial on two blocks
-python s02b_validate.py --work WORK                     # all of the dense and transition tissue
-```
-
-The verdict is the column `val_agreement` in `cells.csv`:
+The verdict is the column `val_agreement` in `cells.csv`. The verdicts are checked in the order of this table:
 
 | `val_agreement` | Meaning |
 | --- | --- |
-| `match` | One cell of the second method overlaps the cell with an IoU of at least 0.5 |
-| `split` | Two or more cells of the second method lie inside it, each at least a fifth of it |
-| `merged` | One cell of the second method holds most of it and most of another cell |
-| `not_found` | Cells of the second method cover less than half of it |
-| `partial` | None of the above |
 | `not_tested` | Outside the chosen tissue, or outside the blocks of a trial run |
+| `not_found` | Cellpose cells cover less than half of the cell |
+| `merged` | One Cellpose cell holds most of it and most of another cell |
+| `split` | Two or more Cellpose cells lie inside it, each at least a fifth of it |
+| `match` | One Cellpose cell overlaps it with an IoU of at least 0.5 |
+| `partial` | None of the above |
 
-`val_iou` is the best overlap, `val_cover` the share of the cell covered by the second method, and `val_n_cells` the number of its cells inside. The log gives the shares per tissue class. Cells marked `split`, `merged` or `not_found` go onto the review list of the clean-up packages, so the clean-up tool takes you to them with `N`. `WORK/qc/validation.png` shows both sets of outlines, and the second segmentation is kept as `WORK/labels_validation.npy`.
+Three more columns give the numbers behind the verdict: `val_iou` (the best overlap with one Cellpose cell), `val_cover` (the share of the cell covered by Cellpose cells) and `val_n_cells` (the number of Cellpose cells inside it).
 
-Agreement is supporting evidence, not proof: both methods read the same image, so they can agree on a cell that is not there.
+| Output | Content |
+| --- | --- |
+| End of the log, also in `WORK/log.txt` | Share of each verdict for dense and for transition tissue; share matched per evidence tier; outline contrast of both methods with a shifted-label control |
+| `WORK/qc/validation.png` | Three slices: image, pipeline outlines, Cellpose outlines |
+| `WORK/qc/validation.csv` | The outline contrast per block |
+| `WORK/labels_validation.npy` | The Cellpose cells, in the tested tissue only |
+| Review lists in `WORK/proofread/NAME/` | Cells marked `split`, `merged` or `not_found`, with the reason |
 
-### Cellpose settings
+### Using the verdicts
 
-Cellpose and PyTorch are part of `environment.yml` and come from conda-forge with everything else. Cellpose needs a GPU to be practical (CUDA on Linux, the Apple GPU on a Mac) and uses one automatically; the log names the device. It downloads its model on first use, so that machine needs internet access then.
+- **In the clean-up tool.** Open a package as usual (`python proofread_napari.py WORK/proofread/NAME`) and press `N`. Cells Cellpose disagrees with come up with a reason such as "second method disagrees: it sees several cells here". Judge each by eye, then merge, split, exclude or leave it.
+- **In the analysis.** Filter `cells.csv` on `val_agreement == "match"` for cells both methods support, or compare results with and without that filter.
+- **As a statement about the scan.** The match rate per tissue class shows where the scan resolves cells and where it does not.
 
-- **Scan size.** Cellpose runs only on blocks that contain cells to test (128 voxels wide plus a 24-voxel overlap), one at a time, so memory does not grow with the scan.
-- **Cell size.** Each block is enlarged `--scale` times before Cellpose and the result is sampled back. Scale 2 costs 8 times as much as scale 1.
-- **Options of the step:** `--where unresolved/dense/all`, `--scale`, `--norm local/bright`, `--invert`, `--model NAME`, `--cpu`. Config keys: `cp_block`, `cp_halo`, `cp_batch` (tiles per batch, GPU memory), `cp_cellprob`, `cp_flow_smooth`.
+Agreement is supporting evidence, not proof: both methods read the same image, so they can agree on a cell that is not there. A disagreement is a place to look, not a proven error.
 
-Do not `pip install` Cellpose or PyTorch into the environment on a Mac. The pip build of PyTorch brings a second copy of the OpenMP library and Python stops with `OMP: Error #15`. If that happened, remove the environment and create it again from `environment.yml`.
+### Options
 
-### Another tool as the second method
+| Option | What it does | Default |
+| --- | --- | --- |
+| `--where unresolved`, `dense` or `all` | Tissue to test: dense and transition, dense only, or every cell | `unresolved` |
+| `--scale 1`, `2` or `3` | Enlargement of the image before Cellpose, so small cells reach the size Cellpose works at. Scale 2 costs 8 times as much as scale 1. | 2 |
+| `--max-blocks N` | Trial on the N blocks with most cells to test | all blocks |
+| `--estimate` | Print the workload and stop | off |
+| `--norm local` or `bright` | `local` stretches the local texture to the full range; `bright` scales to the local bright level | `local`, and `bright` with `--where all` |
+| `--invert` | Give Cellpose the inverted image (lumens bright) | off |
+| `--model NAME` | Cellpose model name or path | default of the installed Cellpose |
+| `--cpu` | Do not use the GPU | GPU if found |
+| `--no-update` | Leave `cells.csv` and the clean-up packages as they are | they are updated |
+
+`run_all.sh` takes `--validate [unresolved|dense|all]`, `--validate-scale S` and `--validate-max-blocks N`; the other settings go into the config file as `cp_norm`, `cp_invert`, `cp_model` and `cp_device`. Cellpose runs on blocks of 128 voxels plus a 24-voxel overlap, one at a time, so memory does not grow with the scan. Further config keys: `cp_block`, `cp_halo`, `cp_batch`, `cp_cellprob`, `cp_flow_smooth`.
+
+### If something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| `OMP: Error #15` and Python aborts (Mac) | PyTorch was installed with pip and brought a second OpenMP library. Remove the environment and create it again from `environment.yml`; do not `pip install` Cellpose or PyTorch into it. |
+| `Cellpose is not installed in this environment` | The environment was made from the `main` branch. Create it again from this branch. |
+| The log says `device cpu` | No GPU was found. Stop the run and use a machine with a GPU. |
+| Out of GPU memory | Put `{"cp_batch": 4}` into the config file of the run, or use `--scale 1`. |
+| A progress bar and no computation at the start | The one-time model download. |
+| All cells are `not_tested` | A trial run tests only cells that lie in its blocks; run without `--max-blocks`. |
+
+### Another tool instead of Cellpose
 
 Any tool that writes a label volume can take Cellpose's place, for example PlantSeg or Omnipose. Segment the same volume with it, save the result as `.tif` or `.npy` (same shape as the processed volume, one integer per cell, 0 for no cell), and pass it in:
 
@@ -139,7 +199,7 @@ Any tool that writes a label volume can take Cellpose's place, for example Plant
 python s02b_validate.py --work WORK --labels other_labels.tif --name PlantSeg
 ```
 
-No Cellpose and no GPU are needed for this. With `--crop`, the other tool must be given the same box, for example the file "Save cropped TIFF" of the crop tool writes.
+No Cellpose and no GPU are needed for this. With `--crop`, the other tool must be given the same box, for example the file that "Save cropped TIFF" of the crop tool writes.
 
 ## The three window tools
 
