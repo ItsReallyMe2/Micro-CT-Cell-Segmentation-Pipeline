@@ -9,7 +9,6 @@ One conda environment, `meristem`, runs everything: `run_all.sh`, every stage sc
 ```
 git clone https://github.com/ItsReallyMe2/Micro-CT-Cell-Segmentation-Pipeline.git
 cd Micro-CT-Cell-Segmentation-Pipeline
-git checkout cellpose          # this branch: the pipeline plus the validation step
 conda env create -f environment.yml
 conda activate meristem
 ```
@@ -101,7 +100,7 @@ The validation step checks the pipeline's cells against a second segmentation ma
 
 ### Before the first run
 
-- **Environment.** Cellpose and PyTorch are installed by `environment.yml` of this branch. An environment made from the `main` branch does not have them: remove it and create it again from this branch.
+- **Environment.** Cellpose and PyTorch are installed by `environment.yml`. An environment created before the validation step was added does not have them: remove it and create it again (`conda env remove -n meristem`, then `conda env create -f environment.yml`).
 - **GPU.** A GPU is needed in practice: an NVIDIA GPU on Linux or the Apple GPU on a Mac. It is used automatically. On a CPU one block takes hours.
 - **Model.** Cellpose downloads its model (about 1.2 GB) the first time it runs, so that machine needs internet access once. The model is kept in `~/.cellpose/models`.
 
@@ -197,7 +196,7 @@ Agreement is supporting evidence, not proof: all methods read the same image, so
 | What you see | What to do |
 | --- | --- |
 | `OMP: Error #15` and Python aborts (Mac) | PyTorch was installed with pip and brought a second OpenMP library. Remove the environment and create it again from `environment.yml`; do not `pip install` Cellpose or PyTorch into it. |
-| `Cellpose is not installed in this environment` | The environment was made from the `main` branch. Create it again from this branch. |
+| `Cellpose is not installed in this environment` | The environment is older than the validation step. Remove it and create it again from `environment.yml`. |
 | The log says `device cpu` | No GPU was found. Stop the run and use a machine with a GPU. |
 | Out of GPU memory | Put `{"cp_batch": 4}` into the config file of the run, or use `--scale 1`. |
 | A progress bar and no computation at the start | The one-time model download. |
