@@ -36,7 +36,7 @@ names the cells a method disagrees with (corrections in a package are not touche
 
 Usage:  python s02b_validate.py --work WORKDIR [--where unresolved|dense|all]
                                 [--labels NAME=FILE ...] [--cellpose] [--forget NAME ...]
-                                [--scale 1|2|3] [--model NAME] [--norm local|bright] [--invert] [--cpu] [--name NAME]
+                                [--scale 1|2|3] [--model NAME] [--norm local|bright] [--invert] [--cellprob X] [--cpu] [--name NAME]
                                 [--max-blocks N] [--estimate] [--no-update]
         --labels      a label volume of another tool; with it, Cellpose runs only if --cellpose is given too
         --name        name of the Cellpose method (default cellpose), to keep two Cellpose runs with other settings apart
@@ -299,11 +299,12 @@ def main():
     ap.add_argument('--name', help='name of the Cellpose method (default cellpose)')
     ap.add_argument('--scale', type=int, choices=(1, 2, 3)); ap.add_argument('--model'); ap.add_argument('--norm', choices=('local', 'bright'))
     ap.add_argument('--invert', action='store_true', default=None); ap.add_argument('--cpu', action='store_true')
+    ap.add_argument('--cellprob', type=float, help='Cellpose cell-probability threshold (default 0; lower, for example -2, gives more and larger cells)')
     ap.add_argument('--max-blocks', type=int); ap.add_argument('--estimate', action='store_true'); ap.add_argument('--no-update', action='store_true')
     a = ap.parse_args()
     work = a.work; raw, m, cfg = mseg.raw_view(work); shape = raw.shape; seg = cfg['seg']
     for key, val in (('validate', a.where), ('cp_scale', a.scale), ('cp_model', a.model), ('cp_norm', a.norm), ('cp_invert', a.invert),
-                     ('cp_device', 'cpu' if a.cpu else None), ('cp_max_blocks', a.max_blocks)):
+                     ('cp_device', 'cpu' if a.cpu else None), ('cp_max_blocks', a.max_blocks), ('cp_cellprob', a.cellprob)):
         if val is not None:
             cfg[key] = val
     where = cfg['validate'] if cfg['validate'] in WHERE else 'unresolved'
@@ -382,7 +383,7 @@ def main():
                             for ax in range(3)) for _, _, e, _ in ctasks)
             mseg.log(work, f'  Cellpose to compute: {len(ctasks)} blocks' + (f' (trial: those with most cells to test, of {total})' if len(ctasks) < total else '')
                            + f', {ext_vox / 1e6:.0f} million voxels at scale {scale} (blocks are cut down to the tissue to test), about {tiles} network tiles of 256 x 256 '
-                             f'(three viewing directions); image: norm {norm}{", inverted" if cfg["cp_invert"] else ""}')
+                             f'(three viewing directions); image: norm {norm}{", inverted" if cfg["cp_invert"] else ""}, cell-probability threshold {float(cfg["cp_cellprob"]):g}')
             if not a.estimate:
                 runner = make_runner(cfg)
                 mseg.log(work, f'  {cp_name}: Cellpose {runner.version}, model {runner.name}, device {runner.device}')
@@ -410,7 +411,7 @@ def main():
                 cols, info = score(work, cp_name, old, t0, cand, ctasks, total, resp, cfg, seg, shape, f'Cellpose {runner.version}')
                 t = t.drop(columns=[c for c in cols if c in t]).assign(**cols)
                 methods[cp_name] = dict(info, method=f'Cellpose {runner.version}', model=runner.name, device=runner.device, scale=scale, norm=norm,
-                                        invert=bool(cfg['cp_invert']), block=core, halo=halo, blocks=len(ctasks), blocks_with_cells_to_test=total, where=where)
+                                        invert=bool(cfg['cp_invert']), cellprob=float(cfg['cp_cellprob']), block=core, halo=halo, blocks=len(ctasks), blocks_with_cells_to_test=total, where=where)
     else:
         mseg.log(work, '  no cells of the chosen tissue to test')
     if a.estimate:

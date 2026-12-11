@@ -181,6 +181,7 @@ Agreement is supporting evidence, not proof: all methods read the same image, so
 | `--estimate` | Print the workload and stop | off |
 | `--norm local` or `bright` | `local` stretches the local texture to the full range; `bright` scales to the local bright level | `local`, and `bright` with `--where all` |
 | `--invert` | Give Cellpose the inverted image (lumens bright) | off |
+| `--cellprob X` | Cellpose cell-probability threshold. Lower values, for example -2, give more and larger cells; use it when Cellpose finds too few. | 0 |
 | `--model NAME` | Cellpose model name or path | default of the installed Cellpose |
 | `--cpu` | Do not use the GPU | GPU if found |
 | `--name NAME` | Name of the Cellpose method, to keep two Cellpose runs with other settings side by side | `cellpose` |
