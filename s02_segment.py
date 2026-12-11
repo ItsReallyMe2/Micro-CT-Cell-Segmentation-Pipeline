@@ -139,7 +139,10 @@ def main():
     if use_air and not os.path.exists(os.path.join(work, 'depth_air2.npy')):
         raise SystemExit("peel mode 'erode' with peel_air needs the air maps of a first pass: run `s02_segment.py --work ... --first-pass` first")
     os.makedirs(os.path.join(work, 'blocks'), exist_ok=True)
-    for name in ('labels_classical.npy', 'cells_seg_classical.csv', 'cell_rep_classical.npy', 'cp_tmp.npy', 'labels_cellpose.npy', 'labels_validation.npy'):   # left by s02b_cellpose.py for an
+    import glob
+    m.pop('validation', None)                     # verdicts of s02b_validate.py belong to the segmentation they were made on
+    for name in ['labels_classical.npy', 'cells_seg_classical.csv', 'cell_rep_classical.npy', 'cp_tmp.npy', 'labels_cellpose.npy', 'labels_validation.npy'] \
+            + [os.path.basename(f) for f in glob.glob(os.path.join(work, 'labels_validation_*.npy'))]:   # left by s02b_cellpose.py for an
         if os.path.exists(os.path.join(work, name)):                                                   # earlier segmentation: no longer valid
             os.remove(os.path.join(work, name))
     tissue2 = np.load(os.path.join(work, 'tissue2.npy'), mmap_mode='r')

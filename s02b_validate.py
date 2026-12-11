@@ -1,50 +1,91 @@
 #!/usr/bin/env python
 """
-s02b_validate.py - optional second opinion: every cell of the chosen tissue is scored against a second segmentation.
+s02b_validate.py - optional second opinions: every cell of the chosen tissue is scored against other segmentations.
 
-Nothing is replaced: labels.npy stays as s02 wrote it. The second segmentation is made here by Cellpose, or comes
-from any other tool as a label volume (--labels FILE: .npy or .tif, same shape as the processed volume, one integer
-per cell, 0 = no cell).
+Nothing is replaced: labels.npy stays as s02 wrote it. A second segmentation ("method") is made here by Cellpose, or
+comes from any other tool as a label volume (--labels NAME=FILE: .npy or .tif, same shape as the processed volume, one
+integer per cell, 0 = no cell). Several methods can be used: give --labels more than once, add --cellpose to run
+Cellpose as well, or run this step again later with another method. Methods are kept until they are replaced by a
+run with the same name or removed with --forget NAME.
 
   where   unresolved  cells whose wall class is objects_only or transition       <- default
           dense       objects_only only
           all         every cell (oversize objects = air spaces are never tested)
 
-Verdict per tested cell (column val_agreement in cells.csv), checked in this order:
-  not_found   cells of the second method cover less than half of it
-  merged      one cell of the second method holds most of it and most of another pipeline cell
-  split       two or more cells of the second method lie inside it, each at least a fifth of it
-  match       one cell of the second method overlaps it with IoU >= 0.5
-  partial     none of these
+Verdict of one method for one cell (column val_NAME in cells.csv), checked in this order:
   not_tested  outside the chosen tissue, or outside the blocks of a trial run
-Also written: val_iou (best overlap), val_cover (share covered by the second method), val_n_cells (its cells inside).
-Agreement is supporting evidence, not proof: both methods read the same image.
+  not_found   cells of the method cover less than half of it
+  merged      one cell of the method holds most of it and most of another pipeline cell
+  split       two or more cells of the method lie inside it, each at least a fifth of it
+  match       one cell of the method overlaps it with IoU >= 0.5
+  partial     none of these
+Per method also: val_NAME_iou (best overlap), val_NAME_cover (share covered by the method), val_NAME_n_cells.
+Over all methods: val_methods (how many tested the cell), val_matches (how many of them match), val_agreement (the
+most serious verdict among them: not_found, merged, split, partial, match - so `match` means every method that tested
+the cell matches) and val_iou (the lowest best-overlap among them).
+Agreement is supporting evidence, not proof: all methods read the same image.
 
-Cellpose (when --labels is not given) runs in 3D on blocks (core + halo) that contain cells to test, one block at a
-time, so memory does not grow with the scan. Each block is enlarged `scale` times before Cellpose and the masks are
-sampled back, so small cells reach the size Cellpose works at (scale 2 = 8 x the voxels of scale 1). Outside the
-tissue the image is zero; `norm local` stretches the local texture to the full range, `norm bright` scales to the
-local bright level. A block keeps the Cellpose cells whose centre lies in its core.
+Cellpose runs in 3D on blocks (core + halo) that contain cells to test, one block at a time, so memory does not grow
+with the scan. Each block is enlarged `scale` times before Cellpose and the masks are sampled back, so small cells
+reach the size Cellpose works at (scale 2 = 8 x the voxels of scale 1). Outside the tissue the image is zero;
+`norm local` stretches the local texture to the full range, `norm bright` scales to the local bright level. A block
+keeps the Cellpose cells whose centre lies in its core.
 
-After scoring, cells.csv is updated in place and, if clean-up packages exist, they are written again so that their
-review lists name the cells the second method disagrees with (packages that hold corrections are left untouched).
+After scoring, cells.csv is updated in place and the clean-up packages get the methods' cells and a review list that
+names the cells a method disagrees with (corrections in a package are not touched).
 
-Usage:  python s02b_validate.py --work WORKDIR [--where unresolved|dense|all] [--labels FILE [--name NAME]]
-                                [--scale 1|2|3] [--model NAME] [--norm local|bright] [--invert] [--cpu]
+Usage:  python s02b_validate.py --work WORKDIR [--where unresolved|dense|all]
+                                [--labels NAME=FILE ...] [--cellpose] [--forget NAME ...]
+                                [--scale 1|2|3] [--model NAME] [--norm local|bright] [--invert] [--cpu] [--name NAME]
                                 [--max-blocks N] [--estimate] [--no-update]
+        --labels      a label volume of another tool; with it, Cellpose runs only if --cellpose is given too
+        --name        name of the Cellpose method (default cellpose), to keep two Cellpose runs with other settings apart
         --estimate    print how much there is to compute and stop
-        --max-blocks  trial run on the N blocks with most cells to test
+        --max-blocks  trial run of Cellpose on the N blocks with most cells to test
         --no-update   do not touch cells.csv and the clean-up packages (run_all.sh uses this; its later stages do it)
-Writes: cells_seg.csv (val_ columns), labels_validation.npy (the second segmentation), qc/validation.csv, qc/validation.png
+Writes: cells_seg.csv (val_ columns), labels_validation_NAME.npy, qc/validation_NAME.csv, qc/validation_NAME.png
 """
-import argparse, os, sys, time, subprocess
+import argparse, os, sys, time, subprocess, re, glob
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np, pandas as pd
 from scipy import ndimage as ndi
 import mseg
 
 WHERE = ('unresolved', 'dense', 'all')
-VAL_COLS = ('val_agreement', 'val_iou', 'val_cover', 'val_n_cells')
+SEVERITY = ['not_found', 'merged', 'split', 'partial', 'match']        # most serious first
+ORDER = ['match', 'split', 'merged', 'partial', 'not_found']
+
+
+def clean_name(name):
+    s = re.sub(r'[^a-z0-9]+', '_', str(name).lower()).strip('_')
+    if not s or s in ('agreement', 'iou', 'methods', 'matches', 'cover', 'n_cells'):
+        raise SystemExit(f'method name {name!r} cannot be used: choose a short name of letters and digits')
+    return s
+
+
+def method_columns(name):
+    return [f'val_{name}', f'val_{name}_iou', f'val_{name}_cover', f'val_{name}_n_cells']
+
+
+def val_columns(columns):
+    return [c for c in columns if c.startswith('val_') or c in ('cp_agreement', 'cp_iou', 'cp_cover', 'cp_n_cells')]
+
+
+def summarise(t, names):
+    """Columns over all methods, from the per-method verdicts."""
+    t = t.drop(columns=[c for c in ('val_agreement', 'val_iou', 'val_methods', 'val_matches', 'val_cover', 'val_n_cells') if c in t])
+    if not names:
+        return t
+    V = np.stack([t[f'val_{n}'].fillna('not_tested').values for n in names], 1); tested = V != 'not_tested'
+    rank = np.full(V.shape, len(SEVERITY), int)
+    for i, word in enumerate(SEVERITY):
+        rank[V == word] = i
+    worst = rank.min(1)
+    t['val_agreement'] = np.where(tested.any(1), np.array(SEVERITY + ['not_tested'])[worst], 'not_tested')
+    iou = np.stack([t[f'val_{n}_iou'].values.astype(float) for n in names], 1)
+    t['val_iou'] = np.where(tested.any(1), np.where(tested, np.nan_to_num(iou), np.inf).min(1), np.nan)
+    t['val_methods'] = tested.sum(1); t['val_matches'] = ((V == 'match') & tested).sum(1)
+    return t
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -200,10 +241,62 @@ def open_labels(path):
         return tifffile.imread(path)
 
 
+def score(work, name, old, t0, cand, tasks, total, resp, cfg, seg, shape, label):
+    """Verdict of method `name` (labels_validation_NAME.npy) for every cell to test. Returns the new columns and a summary."""
+    n0 = len(t0); V = np.load(os.path.join(work, f'labels_validation_{name}.npy'), mmap_mode='r'); th = cfg['class_thresholds']
+    nv2 = 0
+    for z0 in range(0, shape[0], 32):
+        nv2 = max(nv2, int(np.asarray(V[z0:z0 + 32]).max()))
+    vol0 = np.r_[1, np.maximum(t0.volume_seg.values, 1)].astype(float); v2 = np.zeros(nv2 + 1)
+    for z0 in range(0, shape[0], 32):
+        v2 += np.bincount(np.asarray(V[z0:z0 + 32]).ravel(), minlength=nv2 + 1)
+    in_cores = np.zeros(n0 + 1); keys = [np.zeros(0, np.int64)]; cnts = [np.zeros(0, np.int64)]
+    for k, c, e, nv in tasks:
+        Lo = np.asarray(old[c]).ravel(); L2 = np.asarray(V[c]).ravel(); mk_ = cand[Lo]
+        in_cores += np.bincount(Lo[mk_], minlength=n0 + 1); b_ = mk_ & (L2 > 0)
+        u, n_ = np.unique(Lo[b_].astype(np.int64) * (nv2 + 1) + L2[b_], return_counts=True); keys.append(u); cnts.append(n_)
+    pr = pd.DataFrame(dict(key=np.concatenate(keys), inter=np.concatenate(cnts))).groupby('key', as_index=False).inter.sum()
+    pr['old'] = pr.key // (nv2 + 1); pr['v'] = pr.key % (nv2 + 1); pr['vo'] = vol0[pr.old.values]; pr['vc'] = np.maximum(v2[pr.v.values], 1)
+    pr['iou'] = pr.inter / (pr.vo + pr.vc - pr.inter)
+    tested = cand & (in_cores / vol0 >= 0.9)                 # trial runs: cells that lie in the computed blocks
+    cover = np.zeros(n0 + 1); np.add.at(cover, pr.old.values, pr.inter.values); cover /= vol0
+    iou = np.zeros(n0 + 1); np.maximum.at(iou, pr.old.values, pr.iou.values)
+    ins = pr[(pr.inter >= 0.5 * pr.vc) & (pr.inter >= np.maximum(seg['min_cell'], 0.2 * pr.vo))]   # cells of the method lying mostly inside the
+    n_in = np.bincount(ins.old.values, minlength=n0 + 1)                                           # cell, each at least a fifth of it
+    big = pr[pr.inter >= 0.5 * pr.vo]                        # cells of the method holding most of a pipeline cell
+    merged = np.zeros(n0 + 1, bool)
+    if len(big):
+        merged[big.old.values[(big.v.map(big.groupby('v').old.nunique()) >= 2).values]] = True
+    agree = np.select([~tested, cover < float(cfg['cp_min_cover']), merged, n_in >= 2, iou >= 0.5],
+                      ['not_tested', 'not_found', 'merged', 'split', 'match'], 'partial')
+    tt = tested[1:]
+    cols = {f'val_{name}': agree[1:], f'val_{name}_iou': np.where(tt, iou[1:], np.nan), f'val_{name}_cover': np.where(tt, cover[1:], np.nan),
+            f'val_{name}_n_cells': np.where(tt, n_in[1:], np.nan)}
+    cls = np.where(resp < th[0], 'dense', np.where(resp <= th[1], 'transition', 'walls resolved'))
+    tab = pd.crosstab(pd.Series(cls[tt], name='tissue'), pd.Series(agree[1:][tt], name='agreement')).reindex(columns=ORDER, fill_value=0)
+    ncell = int((v2[1:] > 0).sum())
+    mseg.log(work, f'  {name}: {int(tt.sum())} of {int(cand.sum())} cells tested against {ncell} cells of {label}'
+                   + (f' (the others lie outside the {len(tasks)} trial blocks)' if len(tasks) < total else ''))
+    for tissue, r_ in tab.iterrows():
+        n_ = max(int(r_.sum()), 1)
+        mseg.log(work, f'    {tissue}: n {int(r_.sum())} - ' + ', '.join(f'{k_} {100 * r_[k_] / n_:.0f} %' for k_ in ORDER))
+    tier = t0.evidence_tier.values[tt]; mt = agree[1:][tt] == 'match'
+    mseg.log(work, '    share matched by evidence tier 1 / 2 / 3: ' + ' / '.join(f'{100 * mt[tier == k_].mean():.0f} %' if (tier == k_).any() else '-' for k_ in (1, 2, 3)))
+    del V
+    cmp = compare(work, tasks, tested, 1, new_name=f'labels_validation_{name}.npy', tag=f'validation_{name}', title=f'cells of {label}')
+    for _, r in (cmp[cmp.block.astype(str) == 'all scored'] if len(cmp) else cmp).iterrows():
+        mseg.log(work, f'    outline minus interior brightness, {r["method"]}: {r.outline_minus_interior_grey:.2f} grey levels '
+                       f'(same labels shifted by 4 voxels: {r.same_labels_shifted:.2f})')
+    return cols, dict(tested=int(tt.sum()), cells_of_method=ncell, counts={k_: int(v_) for k_, v_ in tab.sum().items()})
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--work', required=True); ap.add_argument('--where', choices=WHERE)
-    ap.add_argument('--labels', help='label volume of another tool to validate against (instead of running Cellpose)'); ap.add_argument('--name')
+    ap.add_argument('--labels', action='append', default=[], metavar='NAME=FILE', help='label volume of another tool to validate against; may be given several times')
+    ap.add_argument('--cellpose', action='store_true', help='run Cellpose as well when --labels is given')
+    ap.add_argument('--forget', action='append', default=[], metavar='NAME', help='remove a method of an earlier run')
+    ap.add_argument('--name', help='name of the Cellpose method (default cellpose)')
     ap.add_argument('--scale', type=int, choices=(1, 2, 3)); ap.add_argument('--model'); ap.add_argument('--norm', choices=('local', 'bright'))
     ap.add_argument('--invert', action='store_true', default=None); ap.add_argument('--cpu', action='store_true')
     ap.add_argument('--max-blocks', type=int); ap.add_argument('--estimate', action='store_true'); ap.add_argument('--no-update', action='store_true')
@@ -225,8 +318,27 @@ def main():
                        f"{m['n_cells']} cells are restored. Run s03_measure.py, s04_export.py and s05_qc.py to bring tables and stacks in line")
     if not os.path.exists(P('labels.npy')):
         raise SystemExit(f'labels.npy not found in {work}: run s02_segment.py first')
+    ext = []                                             # (name, file) of the label volumes given
+    for item in a.labels:
+        nm, _, path = item.rpartition('=') if '=' in item else ('', '', item)
+        if not os.path.exists(path):
+            raise SystemExit(f'--labels {item}: file {path} not found (write it as NAME=FILE)')
+        ext.append((clean_name(nm or os.path.splitext(os.path.basename(path))[0]), path))
+    cp_name = clean_name(a.name or 'cellpose'); run_cp = bool(a.cellpose or not ext) and not (a.forget and not ext and not a.cellpose)
     old = np.load(P('labels.npy'), mmap_mode='r'); t0 = pd.read_csv(P('cells_seg.csv')); rep0 = np.load(P('cell_rep.npy'))
     n0 = len(t0); assert int(t0.label.max()) == n0 and len(rep0) == n0 + 1, 'cells_seg.csv does not match cell_rep.npy'
+    methods = dict(m.get('validation', {}).get('methods', {}))
+    for f_ in (P('labels_validation.npy'), P('labels_cellpose.npy')):      # single-method files of earlier versions of this stage
+        if os.path.exists(f_):
+            os.remove(f_)
+    keep = {c for n in methods for c in method_columns(n)}
+    t0 = t0.drop(columns=[c for c in val_columns(t0.columns) if c not in keep])
+    for nm in [clean_name(x) for x in a.forget]:
+        methods.pop(nm, None); t0 = t0.drop(columns=[c for c in method_columns(nm) if c in t0])
+        for f_ in [P(f'labels_validation_{nm}.npy')] + glob.glob(P(os.path.join('qc', f'validation_{nm}.*'))):
+            if os.path.exists(f_):
+                os.remove(f_)
+        mseg.log(work, f's02b validate: method {nm} removed')
 
     # ---- cells to test: by the wall class at the representative point, as s03 assigns the class of a cell
     resp4 = np.load(P('resp4.npy'), mmap_mode='r'); q = np.minimum(rep0[1:] // 4, np.array(resp4.shape) - 1)
@@ -241,121 +353,89 @@ def main():
             tasks.append((k, c, e, nv))
     tasks.sort(key=lambda s: -s[3]); total = len(tasks); cand_vox = sum(s[3] for s in tasks)
     mseg.log(work, f"s02b validate: where = {where}: {int(cand.sum())} of {n0} cells to test ({cand_vox} voxels, "
-                   f"{100 * cand_vox / max(float(t0.volume_seg.sum()), 1):.0f} % of all cell voxels) in {total} blocks (core {core}, halo {halo})")
-    if not tasks:
-        mseg.log(work, '  nothing to do: no cells of the chosen tissue'); return
-    t_start = time.time()
-    if a.labels:
-        # ---- second segmentation from another tool
-        ext = open_labels(a.labels); method = a.name or os.path.basename(a.labels)
-        if tuple(ext.shape) != tuple(shape):
-            raise SystemExit(f'{a.labels} has shape {tuple(ext.shape)}; the processed volume has {tuple(shape)} (z, y, x). With --crop, the labels must cover the same box')
-        if a.estimate:
-            mseg.log(work, f'  labels of "{method}" fit the volume; nothing to compute but the comparison'); return
-        V = np.lib.format.open_memmap(P('labels_validation.npy'), mode='w+', dtype=np.uint32, shape=shape); nv2 = 0
-        for z0 in range(0, shape[0], 32):
-            blk = np.asarray(ext[z0:z0 + 32]); V[z0:z0 + 32] = blk; nv2 = max(nv2, int(blk.max()))
-        V.flush(); info = dict(method=method, source=os.path.abspath(a.labels))
-        mseg.log(work, f'  second method: labels from {a.labels} ("{method}"), highest label {nv2}')
+                   f"{100 * cand_vox / max(float(t0.volume_seg.sum()), 1):.0f} % of all cell voxels) in {total} blocks (core {core}, halo {halo}); "
+                   f"methods: {', '.join(([cp_name] if run_cp else []) + [n for n, _ in ext]) or 'none new'}")
+    t_start = time.time(); t = t0
+    if tasks:
+        # ---- label volumes of other tools
+        for nm, path in ext:
+            src = open_labels(path)
+            if tuple(src.shape) != tuple(shape):
+                raise SystemExit(f'{path} has shape {tuple(src.shape)}; the processed volume has {tuple(shape)} (z, y, x). With --crop, the labels must cover the same box')
+            if a.estimate:
+                mseg.log(work, f'  {nm}: labels in {path} fit the volume; nothing to compute but the comparison'); continue
+            V = np.lib.format.open_memmap(P(f'labels_validation_{nm}.npy'), mode='w+', dtype=np.uint32, shape=shape)
+            for z0 in range(0, shape[0], 32):
+                V[z0:z0 + 32] = np.asarray(src[z0:z0 + 32])
+            V.flush(); del V
+            cols, info = score(work, nm, old, t0, cand, tasks, total, resp, cfg, seg, shape, f'"{nm}" ({os.path.basename(path)})')
+            t = t.drop(columns=[c for c in cols if c in t]).assign(**cols)
+            methods[nm] = dict(info, method=nm, source=os.path.abspath(path), where=where)
+        # ---- Cellpose, block by block; a block keeps the cells whose centre lies in its core
+        if run_cp:
+            ctasks = tasks[:int(cfg['cp_max_blocks'])] if int(cfg['cp_max_blocks']) > 0 else tasks
+            ext_vox = sum(int(np.prod([s.stop - s.start for s in e])) for _, _, e, _ in ctasks) * scale ** 3
+            tiles = sum(sum(np.prod([-(-(s.stop - s.start) * scale // 230) for i, s in enumerate(e) if i != ax]) * (e[ax].stop - e[ax].start) * scale
+                            for ax in range(3)) for _, _, e, _ in ctasks)
+            mseg.log(work, f'  Cellpose to compute: {len(ctasks)} blocks' + (f' (trial: those with most cells to test, of {total})' if len(ctasks) < total else '')
+                           + f', {ext_vox / 1e6:.0f} million voxels at scale {scale}, about {tiles} network tiles of 256 x 256 '
+                             f'(three viewing directions); image: norm {norm}{", inverted" if cfg["cp_invert"] else ""}')
+            if not a.estimate:
+                runner = make_runner(cfg)
+                mseg.log(work, f'  {cp_name}: Cellpose {runner.version}, model {runner.name}, device {runner.device}')
+                tissue2 = np.load(P('tissue2.npy'), mmap_mode='r'); bright4 = np.load(P('bright4.npy'), mmap_mode='r')
+                V = np.lib.format.open_memmap(P(f'labels_validation_{cp_name}.npy'), mode='w+', dtype=np.uint32, shape=shape); nv2 = 0; t_cp = time.time()
+                for i, (k, c, e, nv) in enumerate(ctasks):
+                    t1 = time.time()
+                    tissue = mseg.sample_coarse(tissue2, e, 2) > 0; inside = cand[np.asarray(old[e])]
+                    x = prepare(mseg.to_z(raw[e], m), tissue, mseg.sample_coarse(bright4, e, 4), cfg, norm)
+                    mk, prob = run_block(runner, x, scale); del x, prob
+                    if mk.shape != inside.shape:
+                        raise SystemExit(f'Cellpose returned shape {mk.shape} for a block of shape {inside.shape}')
+                    mk[~inside] = 0                              # compared only where there are cells to test
+                    vol = np.bincount(mk.ravel()); keep = np.flatnonzero(vol >= seg['min_cell']); keep = keep[keep > 0]
+                    lut = np.zeros(len(vol), np.int32); lut[keep] = np.arange(1, len(keep) + 1); mk = lut[mk]; n = len(keep)
+                    if n:
+                        rp = rep_points(mk, n) + [s.start for s in e]
+                        own = np.all((rp >= [s.start for s in c]) & (rp < [s.stop for s in c]), axis=1); own[0] = False
+                        ids = np.flatnonzero(own); lut = np.zeros(n + 1, np.uint32); lut[ids] = np.arange(1, len(ids) + 1); out = lut[mk]
+                        tgt = V[e]; put = (out > 0) & (tgt == 0)                  # first come, in fixed block order
+                        tgt[put] = out[put] + np.uint32(nv2); nv2 += len(ids)
+                    mseg.log(work, f'  block {i + 1}/{len(ctasks)}: {time.time() - t1:.0f} s, Cellpose cells so far {nv2}; '
+                                   f'about {(time.time() - t_cp) / (i + 1) * (len(ctasks) - i - 1) / 60:.0f} min left')
+                V.flush(); del V
+                cols, info = score(work, cp_name, old, t0, cand, ctasks, total, resp, cfg, seg, shape, f'Cellpose {runner.version}')
+                t = t.drop(columns=[c for c in cols if c in t]).assign(**cols)
+                methods[cp_name] = dict(info, method=f'Cellpose {runner.version}', model=runner.name, device=runner.device, scale=scale, norm=norm,
+                                        invert=bool(cfg['cp_invert']), block=core, halo=halo, blocks=len(ctasks), blocks_with_cells_to_test=total, where=where)
     else:
-        # ---- second segmentation by Cellpose, block by block; a block keeps the cells whose centre lies in its core
-        if int(cfg['cp_max_blocks']) > 0:
-            tasks = tasks[:int(cfg['cp_max_blocks'])]
-        ext_vox = sum(int(np.prod([s.stop - s.start for s in e])) for _, _, e, _ in tasks) * scale ** 3
-        tiles = sum(sum(np.prod([-(-(s.stop - s.start) * scale // 230) for i, s in enumerate(e) if i != ax]) * (e[ax].stop - e[ax].start) * scale
-                        for ax in range(3)) for _, _, e, _ in tasks)
-        mseg.log(work, f'  Cellpose to compute: {len(tasks)} blocks' + (f' (trial: those with most cells to test, of {total})' if len(tasks) < total else '')
-                       + f', {ext_vox / 1e6:.0f} million voxels at scale {scale}, about {tiles} network tiles of 256 x 256 '
-                         f'(three viewing directions); image: norm {norm}{", inverted" if cfg["cp_invert"] else ""}')
-        if a.estimate:
-            return
-        runner = make_runner(cfg); method = f'Cellpose {runner.version}'
-        mseg.log(work, f'  second method: {method}, model {runner.name}, device {runner.device}')
-        tissue2 = np.load(P('tissue2.npy'), mmap_mode='r'); bright4 = np.load(P('bright4.npy'), mmap_mode='r')
-        V = np.lib.format.open_memmap(P('labels_validation.npy'), mode='w+', dtype=np.uint32, shape=shape); nv2 = 0
-        for i, (k, c, e, nv) in enumerate(tasks):
-            t1 = time.time()
-            tissue = mseg.sample_coarse(tissue2, e, 2) > 0; inside = cand[np.asarray(old[e])]
-            x = prepare(mseg.to_z(raw[e], m), tissue, mseg.sample_coarse(bright4, e, 4), cfg, norm)
-            mk, prob = run_block(runner, x, scale); del x, prob
-            if mk.shape != inside.shape:
-                raise SystemExit(f'Cellpose returned shape {mk.shape} for a block of shape {inside.shape}')
-            mk[~inside] = 0                              # compared only where there are cells to test
-            vol = np.bincount(mk.ravel()); keep = np.flatnonzero(vol >= seg['min_cell']); keep = keep[keep > 0]
-            lut = np.zeros(len(vol), np.int32); lut[keep] = np.arange(1, len(keep) + 1); mk = lut[mk]; n = len(keep)
-            if n:
-                rp = rep_points(mk, n) + [s.start for s in e]
-                own = np.all((rp >= [s.start for s in c]) & (rp < [s.stop for s in c]), axis=1); own[0] = False
-                ids = np.flatnonzero(own); lut = np.zeros(n + 1, np.uint32); lut[ids] = np.arange(1, len(ids) + 1); out = lut[mk]
-                tgt = V[e]; put = (out > 0) & (tgt == 0)                  # first come, in fixed block order
-                tgt[put] = out[put] + np.uint32(nv2); nv2 += len(ids)
-            el = time.time() - t_start
-            mseg.log(work, f'  block {i + 1}/{len(tasks)}: {time.time() - t1:.0f} s, Cellpose cells so far {nv2}; '
-                           f'about {el / (i + 1) * (len(tasks) - i - 1) / 60:.0f} min left')
-        V.flush()
-        info = dict(method=method, model=runner.name, device=runner.device, scale=scale, norm=norm, invert=bool(cfg['cp_invert']), block=core, halo=halo)
-
-    # ---- score every tested cell against the second segmentation
-    vol0 = np.r_[1, np.maximum(t0.volume_seg.values, 1)].astype(float); v2 = np.zeros(nv2 + 1)
-    for z0 in range(0, shape[0], 32):
-        v2 += np.bincount(np.asarray(V[z0:z0 + 32]).ravel(), minlength=nv2 + 1)
-    in_cores = np.zeros(n0 + 1); keys = [np.zeros(0, np.int64)]; cnts = [np.zeros(0, np.int64)]
-    for k, c, e, nv in tasks:
-        Lo = np.asarray(old[c]).ravel(); L2 = np.asarray(V[c]).ravel(); mk_ = cand[Lo]
-        in_cores += np.bincount(Lo[mk_], minlength=n0 + 1); b_ = mk_ & (L2 > 0)
-        u, n_ = np.unique(Lo[b_].astype(np.int64) * (nv2 + 1) + L2[b_], return_counts=True); keys.append(u); cnts.append(n_)
-    pr = pd.DataFrame(dict(key=np.concatenate(keys), inter=np.concatenate(cnts))).groupby('key', as_index=False).inter.sum()
-    pr['old'] = pr.key // (nv2 + 1); pr['v'] = pr.key % (nv2 + 1); pr['vo'] = vol0[pr.old.values]; pr['vc'] = np.maximum(v2[pr.v.values], 1)
-    pr['iou'] = pr.inter / (pr.vo + pr.vc - pr.inter)
-    tested = cand & (in_cores / vol0 >= 0.9)                 # trial runs: cells that lie in the computed blocks
-    cover = np.zeros(n0 + 1); np.add.at(cover, pr.old.values, pr.inter.values); cover /= vol0
-    iou = np.zeros(n0 + 1); np.maximum.at(iou, pr.old.values, pr.iou.values)
-    ins = pr[(pr.inter >= 0.5 * pr.vc) & (pr.inter >= np.maximum(seg['min_cell'], 0.2 * pr.vo))]   # cells of the second method lying mostly inside
-    n_in = np.bincount(ins.old.values, minlength=n0 + 1)                                           # the cell, each at least a fifth of it
-    big = pr[pr.inter >= 0.5 * pr.vo]                        # cells of the second method holding most of a pipeline cell
-    merged = np.zeros(n0 + 1, bool)
-    if len(big):
-        merged[big.old.values[(big.v.map(big.groupby('v').old.nunique()) >= 2).values]] = True
-    agree = np.select([~tested, cover < float(cfg['cp_min_cover']), merged, n_in >= 2, iou >= 0.5],
-                      ['not_tested', 'not_found', 'merged', 'split', 'match'], 'partial')
-    new = dict(val_agreement=agree[1:], val_iou=np.where(tested[1:], iou[1:], np.nan), val_cover=np.where(tested[1:], cover[1:], np.nan),
-               val_n_cells=np.where(tested[1:], n_in[1:], np.nan))
-    t = t0.drop(columns=[c_ for c_ in VAL_COLS + ('cp_agreement', 'cp_iou', 'cp_cover', 'cp_n_cells') if c_ in t0]).assign(**new)
-    t.to_csv(P('cells_seg.csv'), index=False); del V
-    cls = np.where(resp < th[0], 'dense', np.where(resp <= th[1], 'transition', 'walls resolved'))
-    order = ['match', 'split', 'merged', 'partial', 'not_found']; tt = tested[1:]
-    tab = pd.crosstab(pd.Series(cls[tt], name='tissue'), pd.Series(agree[1:][tt], name='agreement')).reindex(columns=order, fill_value=0)
-    info.update(where=where, blocks=len(tasks), blocks_with_cells_to_test=total, tested=int(tt.sum()), cells_of_second_method=int((v2[1:] > 0).sum()),
-                counts={k_: int(v_) for k_, v_ in tab.sum().items()})
-    m['validation'] = info; mseg.save_manifest(work, m)
-    mseg.log(work, f'  {int(tt.sum())} of {int(cand.sum())} cells tested against {info["cells_of_second_method"]} cells of the second method'
-                   + (f' (the others lie outside the {len(tasks)} trial blocks)' if len(tasks) < total else ''))
-    for name, r_ in tab.iterrows():
-        n_ = max(int(r_.sum()), 1)
-        mseg.log(work, f'    {name}: n {int(r_.sum())} - ' + ', '.join(f'{k_} {100 * r_[k_] / n_:.0f} %' for k_ in order))
-    tier = t0.evidence_tier.values[tt]; mt = agree[1:][tt] == 'match'
-    mseg.log(work, '    share matched by evidence tier 1 / 2 / 3: ' + ' / '.join(f'{100 * mt[tier == k_].mean():.0f} %' if (tier == k_).any() else '-' for k_ in (1, 2, 3)))
-    cmp = compare(work, tasks, tested, 1, title=f'cells of the second method ({method})')
-    for _, r in (cmp[cmp.block.astype(str) == 'all scored'] if len(cmp) else cmp).iterrows():
-        mseg.log(work, f'    outline minus interior brightness, {r["method"]}: {r.outline_minus_interior_grey:.2f} grey levels '
-                       f'(same labels shifted by 4 voxels: {r.same_labels_shifted:.2f})')
-    mseg.log(work, f'  {(time.time() - t_start) / 60:.1f} min; labels unchanged; wrote val_agreement, val_iou, val_cover, val_n_cells to cells_seg.csv, '
-                   'labels_validation.npy, qc/validation.png, qc/validation.csv')
+        mseg.log(work, '  no cells of the chosen tissue to test')
+    if a.estimate:
+        return
+    names = [n for n in methods if f'val_{n}' in t]
+    t = summarise(t, names); t.to_csv(P('cells_seg.csv'), index=False)
+    m['validation'] = dict(methods={n: methods[n] for n in names}); mseg.save_manifest(work, m)
+    if names:
+        tt = t[t.val_methods > 0]
+        mseg.log(work, f"  all methods ({', '.join(names)}): {len(tt)} cells tested; matched by every method that tested them {100 * (tt.val_agreement == 'match').mean() if len(tt) else 0:.0f} %; "
+                       + ', '.join(f'{k_} {int((tt.val_agreement == k_).sum())}' for k_ in SEVERITY))
+    mseg.log(work, f'  {(time.time() - t_start) / 60:.1f} min; labels unchanged; verdicts in cells_seg.csv (val_ columns); second segmentations in labels_validation_NAME.npy; pictures in qc/')
     if a.no_update:
         return
     # ---- bring cells.csv and the clean-up packages in line (labels did not change, so nothing has to be measured again)
     if os.path.exists(P('cells.csv')):
         c = pd.read_csv(P('cells.csv'), low_memory=False)
-        c = c.drop(columns=[c_ for c_ in VAL_COLS + ('cp_agreement', 'cp_iou', 'cp_cover', 'cp_n_cells') if c_ in c]).merge(t[['label'] + list(VAL_COLS)], on='label', how='left')
+        vc = [c_ for c_ in t.columns if c_.startswith('val_')]
+        c = c.drop(columns=val_columns(c.columns)).merge(t[['label'] + vc], on='label', how='left')
         c.to_csv(P('cells.csv'), index=False); mseg.log(work, '  cells.csv updated')
         if os.path.isdir(P('proofread')):
             subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 's07_proofread.py'), 'export-all', '--work', work], check=False)
             import mregion                          # packages that hold corrections were left as they are: they get the second
-            done = []                               # segmentation and the new review list too, their corrections stay
+            done = []                               # segmentations and the new review list too, their corrections stay
             for d in sorted(os.listdir(P('proofread'))):
                 if os.path.exists(os.path.join(P('proofread'), d, 'meta.json')) and mregion.ensure_validation(os.path.join(P('proofread'), d), work)[0]:
                     done.append(d)
-            mseg.log(work, f'  second segmentation and review lists in the clean-up packages: {", ".join(done) if done else "none"}')
+            mseg.log(work, f'  second segmentations and review lists in the clean-up packages: {", ".join(done) if done else "none"}')
     else:
         mseg.log(work, '  cells.csv not found: run s03_measure.py to carry the verdicts into the cell table')
 

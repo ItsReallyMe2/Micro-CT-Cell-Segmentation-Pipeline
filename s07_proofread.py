@@ -19,6 +19,7 @@ Writes (export): PACKAGE/meta.json, signal.tif, labels_auto.tif, maps.npz, cells
        (import): PACKAGE/cells_corrected.csv, accuracy.json, accuracy_by_class.csv
 """
 import argparse, os, sys, json, shutil
+import glob as _glob
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np, pandas as pd
 import mseg, mregion
@@ -79,11 +80,11 @@ def export(a):
     np.savez_compressed(os.path.join(out, 'maps.npz'), tissue=tissue, region=region, resp=resp.astype(np.float16), bright=bright.astype(np.float16))
     c, E, _ = mregion.measure(lab, mseg.to_z(np.asarray(raw[box]), m), tissue, resp, bright, region, meta)
     c.insert(1, 'label', uniq[c.local_label.values])
-    c = c.merge(t[['label', 'evidence_tier', 'persistence', 'n_pieces', 'organ'] + [k_ for k_ in ('val_agreement', 'val_iou') if k_ in t]], on='label', how='left')
+    c = c.merge(t[['label', 'evidence_tier', 'persistence', 'n_pieces', 'organ'] + [k_ for k_ in t.columns if k_.startswith('val_')]], on='label', how='left')
     c.to_csv(os.path.join(out, 'cells_auto.csv'), index=False)
     r = mregion.review_list(c); r.to_csv(os.path.join(out, 'review_list.csv'), index=False)
-    if os.path.exists(os.path.join(out, 'labels_validation.tif')):
-        os.remove(os.path.join(out, 'labels_validation.tif'))
+    for f in _glob.glob(os.path.join(out, 'labels_validation*.tif')):
+        os.remove(f)
     if mregion.ensure_validation(out, work)[0]:          # second segmentation of s02b_validate.py, if there is one
         r = pd.read_csv(os.path.join(out, 'review_list.csv'))
     for f in ('labels_corrected.tif', 'edits.json', 'excluded.csv', 'cells_corrected.csv', 'accuracy.json', 'accuracy_by_class.csv'):

@@ -135,34 +135,41 @@ bash run_all.sh SCAN.tif WORK --tight-mask --organs WORK/organs --mask-signal --
 
 ### What you get
 
-The verdict is the column `val_agreement` in `cells.csv`. The verdicts are checked in the order of this table:
+Every method gives each tested cell a verdict, in the column `val_NAME` of `cells.csv` (`val_cellpose` for Cellpose). The verdicts are checked in the order of this table:
 
-| `val_agreement` | Meaning |
+| Verdict | Meaning |
 | --- | --- |
 | `not_tested` | Outside the chosen tissue, or outside the blocks of a trial run |
-| `not_found` | Cellpose cells cover less than half of the cell |
-| `merged` | One Cellpose cell holds most of it and most of another cell |
-| `split` | Two or more Cellpose cells lie inside it, each at least a fifth of it |
-| `match` | One Cellpose cell overlaps it with an IoU of at least 0.5 |
+| `not_found` | Cells of the method cover less than half of the cell |
+| `merged` | One cell of the method holds most of it and most of another cell |
+| `split` | Two or more cells of the method lie inside it, each at least a fifth of it |
+| `match` | One cell of the method overlaps it with an IoU of at least 0.5 |
 | `partial` | None of the above |
 
-Three more columns give the numbers behind the verdict: `val_iou` (the best overlap with one Cellpose cell), `val_cover` (the share of the cell covered by Cellpose cells) and `val_n_cells` (the number of Cellpose cells inside it).
+| Column | Content |
+| --- | --- |
+| `val_NAME` | Verdict of method NAME |
+| `val_NAME_iou`, `val_NAME_cover`, `val_NAME_n_cells` | Best overlap with one cell of the method, share of the cell covered by the method, number of its cells inside |
+| `val_methods` | How many methods tested the cell |
+| `val_matches` | How many of them match |
+| `val_agreement` | The most serious verdict among the methods (`not_found`, `merged`, `split`, `partial`, `match`); `match` means every method that tested the cell matches |
+| `val_iou` | The lowest `val_NAME_iou` among the methods |
 
 | Output | Content |
 | --- | --- |
-| End of the log, also in `WORK/log.txt` | Share of each verdict for dense and for transition tissue; share matched per evidence tier; outline contrast of both methods with a shifted-label control |
-| `WORK/qc/validation.png` | Three slices: image, pipeline outlines, Cellpose outlines |
-| `WORK/qc/validation.csv` | The outline contrast per block |
-| `WORK/labels_validation.npy` | The Cellpose cells, in the tested tissue only |
-| Review lists in `WORK/proofread/NAME/` | Cells marked `split`, `merged` or `not_found`, with the reason |
+| End of the log, also in `WORK/log.txt` | Per method: share of each verdict for dense and for transition tissue, share matched per evidence tier, outline contrast with a shifted-label control |
+| `WORK/qc/validation_NAME.png` | Three slices: image, pipeline outlines, outlines of the method |
+| `WORK/qc/validation_NAME.csv` | The outline contrast per block |
+| `WORK/labels_validation_NAME.npy` | The cells of the method (Cellpose: in the tested tissue only) |
+| Clean-up packages in `WORK/proofread/NAME/` | The cells of each method, and a review list that names the cells a method disagrees with |
 
 ### Using the verdicts
 
-- **In the clean-up tool.** Open a package as usual (`python proofread_napari.py WORK/proofread/NAME`). The tool loads the Cellpose cells itself and shows them as white outlines in the layer `second method`; `V` hides and shows them. Press `N`: cells Cellpose disagrees with come up with a reason such as "second method disagrees: it sees several cells here". When you pick a cell, the panel shows Cellpose's verdict for it. Judge each by eye, then merge, split, exclude or leave it. Packages that already hold corrections get the outlines and the new review list too; their corrections are not touched.
-- **In the analysis.** Filter `cells.csv` on `val_agreement == "match"` for cells both methods support, or compare results with and without that filter.
+- **In the clean-up tool.** Open a package as usual (`python proofread_napari.py WORK/proofread/NAME`). The tool loads the cells of every validation method itself and shows them as outlines, one colour and one layer per method; `V` hides and shows them. Press `N`: cells a method disagrees with come up with a reason such as "validation disagrees: cellpose split". When you pick a cell, the panel shows each method's verdict for it. Judge each by eye, then merge, split, exclude or leave it. Packages that already hold corrections get the outlines and the new review list too; their corrections are not touched.
+- **In the analysis.** Filter `cells.csv` on `val_agreement == "match"` for cells every method supports, or on `val_matches` for a chosen number of methods, and compare results with and without the filter.
 - **As a statement about the scan.** The match rate per tissue class shows where the scan resolves cells and where it does not.
 
-Agreement is supporting evidence, not proof: both methods read the same image, so they can agree on a cell that is not there. A disagreement is a place to look, not a proven error.
+Agreement is supporting evidence, not proof: all methods read the same image, so they can agree on a cell that is not there. A disagreement is a place to look, not a proven error.
 
 ### Options
 
@@ -176,6 +183,10 @@ Agreement is supporting evidence, not proof: both methods read the same image, s
 | `--invert` | Give Cellpose the inverted image (lumens bright) | off |
 | `--model NAME` | Cellpose model name or path | default of the installed Cellpose |
 | `--cpu` | Do not use the GPU | GPU if found |
+| `--name NAME` | Name of the Cellpose method, to keep two Cellpose runs with other settings side by side | `cellpose` |
+| `--labels NAME=FILE` | Add the label volume of another tool as a method; can be given several times | none |
+| `--cellpose` | Run Cellpose as well when `--labels` is given | Cellpose runs only without `--labels` |
+| `--forget NAME` | Remove a method of an earlier run | none |
 | `--no-update` | Leave `cells.csv` and the clean-up packages as they are | they are updated |
 
 `run_all.sh` takes `--validate [unresolved|dense|all]`, `--validate-scale S` and `--validate-max-blocks N`; the other settings go into the config file as `cp_norm`, `cp_invert`, `cp_model` and `cp_device`. Cellpose runs on blocks of 128 voxels plus a 24-voxel overlap, one at a time, so memory does not grow with the scan. Further config keys: `cp_block`, `cp_halo`, `cp_batch`, `cp_cellprob`, `cp_flow_smooth`.
@@ -189,17 +200,25 @@ Agreement is supporting evidence, not proof: both methods read the same image, s
 | The log says `device cpu` | No GPU was found. Stop the run and use a machine with a GPU. |
 | Out of GPU memory | Put `{"cp_batch": 4}` into the config file of the run, or use `--scale 1`. |
 | A progress bar and no computation at the start | The one-time model download. |
-| All cells are `not_tested` | A trial run tests only cells that lie in its blocks; run without `--max-blocks`. |
+| Many cells are `not_tested` | A trial run tests only cells that lie in its blocks; run without `--max-blocks`. |
 
-### Another tool instead of Cellpose
+### More than one method
 
-Any tool that writes a label volume can take Cellpose's place, for example PlantSeg or Omnipose. Segment the same volume with it, save the result as `.tif` or `.npy` (same shape as the processed volume, one integer per cell, 0 for no cell), and pass it in:
+Methods add up. Each run adds its methods to those already there; a run with the same name replaces that method, and `--forget NAME` removes one. The summary columns are then worked out over all of them.
+
+A second Cellpose run with other settings is a method of its own when it gets its own name:
 
 ```
-python s02b_validate.py --work WORK --labels other_labels.tif --name PlantSeg
+python s02b_validate.py --work WORK --name cellpose_inv --invert
 ```
 
-No Cellpose and no GPU are needed for this. With `--crop`, the other tool must be given the same box, for example the file that "Save cropped TIFF" of the crop tool writes.
+Any tool that writes a label volume can be a method, for example PanSeg (the current PlantSeg) or Omnipose. Segment the same volume with it in its own environment, save the result as `.tif` or `.npy` (same shape as the processed volume, one integer per cell, 0 for no cell), and add it under a name:
+
+```
+python s02b_validate.py --work WORK --labels panseg=panseg_labels.tif --labels omnipose=omnipose_labels.tif
+```
+
+No Cellpose and no GPU are needed for that. With `--crop`, the other tool must be given the same box, for example the file that "Save cropped TIFF" of the crop tool writes. PanSeg cannot be installed into this environment, because it requires another napari version, so it has to run in an environment of its own.
 
 ## The three window tools
 
@@ -246,7 +265,7 @@ Pick cells with Shift + click, then press a button of the panel or its key. Pick
 | Clear picks (`C`), Undo (`U`) | Drop the picks; take back the last correction |
 | Next / Previous suspicious cell (`N`, `P`) | Jump through the review list, most suspicious first |
 | Outlines / filled (`O`) | Show cells as outlines or filled |
-| Second method on / off (`V`) | Show or hide the cells of the validation (only in a validated run) |
+| Validation on / off (`V`) | Show or hide the cells of the validation methods (only in a validated run) |
 | Save (Ctrl+S) | Writes `labels_corrected.tif`, `edits.json`, `excluded.csv` into the package |
 
 ## Stage commands for a finished run
@@ -255,7 +274,7 @@ Each stage can be run on its own on an existing work folder, so exports, organs 
 
 | Command | What it does | Options |
 | --- | --- | --- |
-| `python s02b_validate.py --work WORK` | Scores the cells against Cellpose or another tool's labels; updates `cells.csv` and the review lists | `--where unresolved/dense/all`, `--labels FILE`, `--name NAME`, `--scale 1/2/3`, `--norm local/bright`, `--invert`, `--model NAME`, `--cpu`, `--max-blocks N`, `--estimate`, `--no-update` |
+| `python s02b_validate.py --work WORK` | Scores the cells against Cellpose or another tool's labels; updates `cells.csv` and the review lists | `--where unresolved/dense/all`, `--labels NAME=FILE`, `--cellpose`, `--name NAME`, `--forget NAME`, `--scale 1/2/3`, `--norm local/bright`, `--invert`, `--model NAME`, `--cpu`, `--max-blocks N`, `--estimate`, `--no-update` |
 | `python s04_export.py --work WORK` | Writes the stacks again, for example with another peel setting | `--skip-volumes`, `--mask-signal [N]`, `--min-cells 20`, `--peel-mode none/layers/depth`, `--peel N`, `--peel-air`, `--peel-class`, `--peel-max-tier K`, `--peeled-volume`, `--drop-dark-cells` |
 | `python s06_organs.py prepare --work WORK` | Writes the organ kit `WORK/organs` for the organ tool | `--kit DIR` |
 | `python s06_organs.py apply --work WORK` | Gives every cell the name of its organ | `--kit DIR`, `--write-cells` (also rewrites `cells.csv` with the names) |

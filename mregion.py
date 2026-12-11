@@ -38,42 +38,49 @@ def write_tif16(path, arr, vs=1.0):
                      metadata=dict(spacing=vs, unit='um', axes='ZYX'))
 
 
-VAL_KEEP = ('val_agreement', 'val_iou', 'val_cover', 'val_n_cells')
+def validation_names(columns):
+    """Names of the validation methods, from the per-method verdict columns val_NAME (see s02b_validate.py)."""
+    cols = set(columns)
+    return [c[4:] for c in columns if c.startswith('val_') and c + '_iou' in cols and c not in ('val_agreement',)]
 
 
 def ensure_validation(pkg_dir, work=None):
-    """Brings the second segmentation of s02b_validate.py into a package, if the work folder has one: the part of
-    labels_validation.npy that lies in the package's box (labels_validation.tif), the verdicts (val_ columns of
-    cells_auto.csv) and a review list that names the cells the second method disagrees with. Corrections in the
-    package are not touched. Returns (path of labels_validation.tif or None, message)."""
-    import tifffile
+    """Brings the second segmentations of s02b_validate.py into a package, if the work folder has any: the part of each
+    labels_validation_NAME.npy that lies in the package's box (labels_validation_NAME.tif), the verdicts (val_ columns
+    of cells_auto.csv) and a review list that names the cells a method disagrees with. Corrections in the package are
+    not touched. Returns (list of (name, tif path), message)."""
+    import tifffile, glob
     meta = json.load(open(os.path.join(pkg_dir, 'meta.json'))); work = work or meta.get('source_work')
-    out = os.path.join(pkg_dir, 'labels_validation.tif'); have = out if os.path.exists(out) else None
-    src = os.path.join(work, 'labels_validation.npy') if work else None
-    if not src or not os.path.exists(src) or not os.path.exists(os.path.join(work, 'cells_seg.csv')):
-        return have, ('second segmentation of the package' if have else 'no validation found')
-    if have and os.path.getmtime(out) >= os.path.getmtime(src):
-        return have, 'second segmentation of the package'
-    V = np.load(src, mmap_mode='r'); box = tuple(slice(int(o), int(o) + int(n)) for o, n in zip(meta['origin_zyx'], meta['shape']))
-    pc = os.path.join(pkg_dir, 'cells_auto.csv'); ts = pd.read_csv(os.path.join(work, 'cells_seg.csv'))
-    if any(b.stop > s for b, s in zip(box, V.shape)) or 'val_agreement' not in ts or not os.path.exists(pc):
-        return have, 'the validation in the work folder does not fit this package'
-    c = pd.read_csv(pc).drop(columns=[k for k in VAL_KEEP if k in pd.read_csv(pc, nrows=0).columns])
+    def have():
+        return [(os.path.basename(f)[len('labels_validation_'):-4], f) for f in sorted(glob.glob(os.path.join(pkg_dir, 'labels_validation_*.tif')))]
+    pc = os.path.join(pkg_dir, 'cells_auto.csv')
+    if not work or not os.path.exists(os.path.join(work, 'cells_seg.csv')) or not os.path.exists(pc):
+        return have(), ('second segmentations of the package' if have() else 'no validation found')
+    ts = pd.read_csv(os.path.join(work, 'cells_seg.csv')); names = validation_names(ts.columns)
+    srcs = {n: os.path.join(work, f'labels_validation_{n}.npy') for n in names}; srcs = {n: f for n, f in srcs.items() if os.path.exists(f)}
+    stale = [n for n, f in have() if n not in srcs]
+    todo = [n for n, f in srcs.items() if not os.path.exists(os.path.join(pkg_dir, f'labels_validation_{n}.tif'))
+            or os.path.getmtime(os.path.join(pkg_dir, f'labels_validation_{n}.tif')) < os.path.getmtime(f)]
+    if not todo and not stale:
+        return have(), ('second segmentations of the package' if have() else 'no validation found')
+    c = pd.read_csv(pc); c = c.drop(columns=[k for k in c.columns if k.startswith('val_')])
     chk = c[~c.box_cut.astype(bool)].merge(ts[['label', 'volume_seg']], on='label', how='left')
     if len(chk) == 0 or (chk.volume_vox == chk.volume_seg).mean() < 0.95:     # the folder was segmented again since this package was made
-        return have, 'the work folder was segmented again since this package was made: export the package again to see the validation'
-    try:
-        tifffile.imwrite(out, np.ascontiguousarray(V[box]).astype(np.uint32), compression='zlib')
-    except Exception:
-        tifffile.imwrite(out, np.ascontiguousarray(V[box]).astype(np.uint32))
-    c = c.merge(ts[['label'] + [k for k in VAL_KEEP if k in ts]], on='label', how='left'); c.to_csv(pc, index=False)
+        return have(), 'the work folder was segmented again since this package was made: export the package again to see the validation'
+    box = tuple(slice(int(o), int(o) + int(n)) for o, n in zip(meta['origin_zyx'], meta['shape']))
+    for n in stale:
+        os.remove(os.path.join(pkg_dir, f'labels_validation_{n}.tif'))
+    for n in todo:
+        V = np.load(srcs[n], mmap_mode='r'); out = os.path.join(pkg_dir, f'labels_validation_{n}.tif')
+        if any(b.stop > s_ for b, s_ in zip(box, V.shape)):
+            continue
+        try:
+            tifffile.imwrite(out, np.ascontiguousarray(V[box]).astype(np.uint32), compression='zlib')
+        except Exception:
+            tifffile.imwrite(out, np.ascontiguousarray(V[box]).astype(np.uint32))
+    c = c.merge(ts[['label'] + [k for k in ts.columns if k.startswith('val_')]], on='label', how='left'); c.to_csv(pc, index=False)
     review_list(c).to_csv(os.path.join(pkg_dir, 'review_list.csv'), index=False)
-    try:
-        meta['validation_method'] = json.load(open(os.path.join(work, 'manifest.json'))).get('validation', {}).get('method')
-        json.dump(meta, open(os.path.join(pkg_dir, 'meta.json'), 'w'), indent=1)
-    except Exception:
-        pass
-    return out, 'second segmentation taken from the work folder'
+    return have(), 'second segmentations taken from the work folder'
 
 
 def read_labels(path):
@@ -223,14 +230,21 @@ def review_list(t):
              ('giant: more than 5 x the typical volume of its tissue class', (t.volume_vox > 5 * m) & ~t.oversize, 2),
              ('tiny: less than 0.2 x the typical volume of its tissue class', t.volume_vox < 0.2 * m, 4),
              ('irregular: sphericity below 0.5', t.sphericity < 0.5, 5)]
-    if 'val_agreement' in t:                   # second opinion of s02b_validate.py
-        for word, text in (('split', 'it sees several cells here'), ('merged', 'it joins this cell with a neighbour'), ('not_found', 'it finds no cell here')):
-            rules.append((f'second method disagrees: {text}', t.val_agreement == word, 3))
+    if 'val_agreement' in t:                   # second opinions of s02b_validate.py
+        names = validation_names(t.columns); bad = t.val_agreement.isin(['split', 'merged', 'not_found'])
+        said = pd.Series('', index=t.index)
+        for n in names:
+            v = t[f'val_{n}'].fillna('not_tested'); said = said + np.where(v.values == 'not_tested', '', n + ' ' + v.values + ', ')
+        rules.append(('validation disagrees', bad, 3)); val_said = said.str.rstrip(', ')
+    else:
+        val_said = None
     if 'evidence_tier' in t:
         rules.append(('tier 1: weakest wall not above noise', t.evidence_tier == 1, 6))
     rows = []
     for reason, mask, pr in rules:
         s = t[mask.fillna(False) & t.in_region]
+        if reason == 'validation disagrees':     # name the methods and what each says
+            reason = 'validation disagrees: ' + val_said[s.index]
         rows.append(s.assign(reason=reason, priority=pr)[['local_label', 'priority', 'reason', 'cz', 'cy', 'cx', 'volume_vox']])
     r = pd.concat(rows).sort_values(['priority', 'volume_vox'], ascending=[True, False]).drop_duplicates('local_label')
     return r.reset_index(drop=True)

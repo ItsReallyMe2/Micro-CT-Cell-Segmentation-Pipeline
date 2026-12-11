@@ -12,11 +12,12 @@ Pick cells with Shift + click (a yellow dot appears). Then use the buttons on th
   C   clear the picks          U   undo the last correction
   N / P   next / previous cell on the review list (suspicious cells, most suspicious first)
   O   show the cells as outlines or filled
-  V   show / hide the cells of the second method (only if the run was validated: s02b_validate.py)
+  V   show / hide the cells of the validation methods (only if the run was validated: s02b_validate.py)
   Ctrl+S  save: labels_corrected.tif, edits.json, excluded.csv
 Picking and the keys work whichever layer is selected. The image is the scan at full resolution.
-If the run was validated, the cells of the second method (Cellpose) are loaded as white outlines in the layer
-"second method", and the panel shows its verdict for every picked cell. That layer is for looking only.
+If the run was validated (s02b_validate.py), the cells of each validation method are loaded as outlines of one
+colour in a layer named after the method, and the panel shows the verdicts for every picked cell. Those layers are
+for looking only.
 napari's own brush, eraser and fill also work on the layer "cells"; such edits are saved but not logged.
 Afterwards:  python s07_proofread.py import --pkg PACKAGE
 """
@@ -31,54 +32,56 @@ class ProofTool:
         self.s = mregion.EditSession(pkg_dir); self.v = viewer; self.picks = []; self.dirty = False; self.i = -1
         self.unsaved = False; self.listeners = []; self.last = ''
         try:                                         # second segmentation of s02b_validate.py, if the run has one
-            vpath, vmsg = mregion.ensure_validation(pkg_dir)
+            vfiles, vmsg = mregion.ensure_validation(pkg_dir)
         except Exception as e:
-            vpath, vmsg = None, f'validation not loaded ({e})'
+            vfiles, vmsg = [], f'validation not loaded ({e})'
         p = os.path.join(pkg_dir, 'review_list.csv')
         self.review = pd.read_csv(p) if os.path.exists(p) else pd.DataFrame()
         self.image = viewer.add_image(self.s.signal, name='signal', colormap='gray')
-        self.second = None; self.verdicts = {}; self.method = 'second method'
-        if vpath:
+        self.seconds = []; self.verdicts = {}                # layers of the validation methods; verdicts[method][cell] = (word, IoU)
+        colours = ('white', 'cyan', 'magenta', 'orange', 'lime')
+        for i, (name, path) in enumerate(vfiles):
             import tifffile
-            val = tifffile.imread(vpath)
-            if val.shape == self.s.lab.shape:
-                self.second = viewer.add_labels(val, name='second method', opacity=1.0)
-                self.second.contour = 1; self.second.editable = False
-                try:                                 # one colour, so that it is not mistaken for the cells to correct
-                    from napari.utils.colormaps import DirectLabelColormap
-                    self.second.colormap = DirectLabelColormap(color_dict={0: 'transparent', None: 'white'})
-                except Exception:
-                    pass
-                self.method = self.s.pkg.meta.get('validation_method') or 'second method'
-                ca = os.path.join(pkg_dir, 'cells_auto.csv')
-                if os.path.exists(ca):
-                    c = pd.read_csv(ca)
-                    if 'val_agreement' in c and self.s.pkg.source == 'auto':      # numbers of corrected cells differ from the automatic ones
-                        self.verdicts = {int(k): (str(a_), float(i_)) for k, a_, i_ in zip(c.local_label, c.val_agreement, c.val_iou) if isinstance(a_, str)}
-                    elif 'val_agreement' in c:
-                        self.verdicts_auto = c[['local_label', 'val_agreement', 'val_iou']]
-            else:
-                vmsg = 'the second segmentation of the package has another size and is not shown'
+            val = tifffile.imread(path)
+            if val.shape != self.s.lab.shape:
+                vmsg = f'the cells of {name} in the package have another size and are not shown'; continue
+            lay = viewer.add_labels(val, name=name, opacity=1.0); lay.contour = 1; lay.editable = False
+            try:                                     # one colour per method, so that they are not mistaken for the cells to correct
+                from napari.utils.colormaps import DirectLabelColormap
+                lay.colormap = DirectLabelColormap(color_dict={0: 'transparent', None: colours[i % len(colours)]})
+            except Exception:
+                pass
+            self.seconds.append((name, lay, colours[i % len(colours)]))
+        ca = os.path.join(pkg_dir, 'cells_auto.csv')
+        if self.seconds and os.path.exists(ca) and self.s.pkg.source == 'auto':      # numbers of corrected cells differ from the automatic ones
+            c = pd.read_csv(ca)
+            for name, _, _ in self.seconds:
+                if f'val_{name}' in c:
+                    self.verdicts[name] = {int(k): (str(a_), float(i_)) for k, a_, i_ in zip(c.local_label, c[f'val_{name}'], c[f'val_{name}_iou']) if isinstance(a_, str)}
         self.vmsg = vmsg
         self.cells = viewer.add_labels(self.s.lab, name='cells', opacity=0.4)
         self.dots = viewer.add_points(np.zeros((0, 3)), name='picks', size=3, face_color='yellow')
         viewer.layers.selection.active = self.cells
         self.cells.events.paint.connect(self._painted)
         self.status(f'{len(self.s.box)} cells loaded ({self.s.pkg.source} labels); {len(self.review)} on the review list; '
-                    + (f'{self.method} shown as white outlines (V hides them)' if self.second is not None else vmsg))
+                    + ('validation shown as outlines (V hides them): ' + ', '.join(f'{n} {col}' for n, _, col in self.seconds) if self.seconds else vmsg))
 
     def verdict(self, k):
-        """What the second method says about cell k: text, or '' if unknown."""
-        v = self.verdicts.get(int(k))
-        if v is None:
-            return ''
-        return f'{v[0]}' + (f' (IoU {v[1]:.2f})' if np.isfinite(v[1]) else '')
+        """What the validation methods say about cell k: one text per method that tested it."""
+        out = []
+        for name, _, _ in self.seconds:
+            v = self.verdicts.get(name, {}).get(int(k))
+            if v is not None and v[0] != 'not_tested':
+                out.append(f'{name} {v[0]}' + (f' (IoU {v[1]:.2f})' if np.isfinite(v[1]) else ''))
+        return ', '.join(out)
 
     def toggle_second(self):
-        if self.second is None:
-            self.status(f'no second segmentation to show: {self.vmsg}'); return
-        self.second.visible = not self.second.visible
-        self.status(f'{self.method}: outlines ' + ('shown' if self.second.visible else 'hidden'))
+        if not self.seconds:
+            self.status(f'no validation to show: {self.vmsg}'); return
+        on = not self.seconds[0][1].visible
+        for _, lay, _ in self.seconds:
+            lay.visible = on
+        self.status('validation outlines ' + ('shown' if on else 'hidden'))
 
     def status(self, msg):
         self.v.status = msg; self.last = msg; print(msg, flush=True)
@@ -182,9 +185,9 @@ def main(pkg_dir):
                ('d', 'Delete picked cells', tool.delete), ('x', 'Exclude / include picked', tool.exclude),
                ('c', 'Clear picks', tool.clear_picks), ('u', 'Undo', tool.undo),
                ('n', 'Next suspicious cell', lambda: tool.goto(1)), ('p', 'Previous suspicious cell', lambda: tool.goto(-1)),
-               ('o', 'Outlines / filled', tool.outlines)) + ((('v', 'Second method on / off', tool.toggle_second),) if tool.second is not None else ())
+               ('o', 'Outlines / filled', tool.outlines)) + ((('v', 'Validation on / off', tool.toggle_second),) if tool.seconds else ())
     for key, _, fn in actions:                   # a layer's own keys come before the viewer's, so bind everywhere
-        for target in (v, tool.image, tool.cells, tool.dots) + ((tool.second,) if tool.second is not None else ()):
+        for target in (v, tool.image, tool.cells, tool.dots) + tuple(lay for _, lay, _ in tool.seconds):
             target.bind_key(key, (lambda f: (lambda _target: f()))(fn), overwrite=True)
     v.bind_key('Control-s', lambda viewer: tool.save(), overwrite=True)
 
@@ -195,15 +198,15 @@ def main(pkg_dir):
     def show():
         ids = [k for k, _ in tool.picks]
         picked.value = f'picked: {ids if ids else "nothing"}'
-        if tool.second is not None:
+        if tool.seconds:
             said = [f'{k}: {tool.verdict(k)}' for k in dict.fromkeys(ids) if tool.verdict(k)]
-            second.value = (f'{tool.method} says<br>' + '<br>'.join(said[:6])) if said else (
-                f'{tool.method}: white outlines' if tool.verdicts else f'{tool.method}: white outlines<br>(verdicts are listed for automatic<br>cells, not for corrected ones)')
+            legend = 'validation: ' + ', '.join(f'{n} = {col}' for n, _, col in tool.seconds)
+            second.value = legend + ('<br>' + '<br>'.join(said[:6]) if said else ('' if tool.verdicts else '<br>(verdicts are listed for automatic<br>cells, not for corrected ones)'))
         state.value = (f'{len(tool.s.box)} cells, {len(tool.s.excluded)} excluded, {len(tool.s.log)} corrections'
                        + (' - NOT SAVED' if tool.unsaved else ''))
         last.value = tool.last[:60]
     tool.listeners.append(show); show()
-    panel = Container(widgets=[Label(value=HELP), picked] + ([second] if tool.second is not None else []) + [button(f'{t}  ({k.upper()})', f) for k, t, f in actions]
+    panel = Container(widgets=[Label(value=HELP), picked] + ([second] if tool.seconds else []) + [button(f'{t}  ({k.upper()})', f) for k, t, f in actions]
                       + [button('Save  (Ctrl+S)', tool.save), state, last])
     v.window.add_dock_widget(panel, area='right', name='clean-up')
     napari.run()
