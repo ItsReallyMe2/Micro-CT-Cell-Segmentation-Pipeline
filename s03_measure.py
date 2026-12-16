@@ -144,6 +144,9 @@ def main():
                    f"{int((dim[1:] & ~t.dark_cell.values).sum())} further cells below that share are enclosed by tissue and not flagged")
     mseg.log(work, f'cell layers from the outer surface - {lay("layer")}')
     mseg.log(work, f'cell layers with air spaces as outside - {lay("layer_air")}; contacts stored: {len(E)}')
+    if 'region_rim' in t:
+        nr = int(t.region_rim.astype(str).str.lower().eq('true').sum())
+        mseg.log(work, f'turned crop box: {nr} of {len(t)} cells touch a cell that was left out (region_rim): they are whole, but their neighbour count is incomplete')
     mseg.log(work, f'cells measured {int(t.volume_vox.notna().sum())} of {len(t)}; edge-cut {int(t.edge_cut.sum())}; '
                    + '; '.join(f'{k}: n {len(v)}, median volume {v.volume_vox.median():.0f}' for k, v in t.groupby('wall_class')))
 

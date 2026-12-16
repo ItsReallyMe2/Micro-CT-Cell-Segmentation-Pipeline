@@ -220,6 +220,9 @@ import json, os, sys, time
 
 PIPELINE_DEFAULTS = dict(
     crop=None,               # "z0:z1,y0:y1,x0:x1" in voxels of the input stack, or null for the whole stack
+    crop_region=None,        # turned box of crop_napari.py: {"axis": a, "polygon": [[r, c], ...]} = outline in the plane of the
+                             #   two other axes, in voxels of the input stack, valid for every position along axis a. `crop`
+                             #   is then the straight box around it. Cells are kept when their centre point lies inside.
     voxel_size_um=1.0,       # UNKNOWN for these scans: set when calibrated; 1.0 means "voxels"
     # --- peeling of the outer layers (REFERENCE.md: "Peeling the outer layers")
     peel_mode='none',        # 'none' | 'layers' (whole cell layers, at export) | 'depth' (cells by depth, at export)
@@ -345,6 +348,32 @@ def parse_crop(crop, shape):
         a, b = r.split(':'); a = int(a) if a else 0; b = int(b) if b else s
         out.append(slice(max(a, 0), min(b, s)))
     return tuple(out)
+
+
+def crop_region(cfg, full_shape):
+    """The turned crop box, or None. Returns (axis a, inside): `inside` is a bool image over the two other axes of
+    the CROPPED stack, the outline filled."""
+    reg = cfg.get('crop_region')
+    if not reg:
+        return None
+    from skimage.draw import polygon2mask
+    a = int(reg['axis']); rc = [t for t in range(3) if t != a]; sl = parse_crop(cfg['crop'], full_shape)
+    poly = np.asarray(reg['polygon'], float) - [sl[rc[0]].start, sl[rc[1]].start]
+    inside = polygon2mask((sl[rc[0]].stop - sl[rc[0]].start, sl[rc[1]].stop - sl[rc[1]].start), poly)
+    return a, inside
+
+
+def region_in_block(reg, sl):
+    """Does the block `sl` (slices in the cropped stack) hold any part of the turned box?"""
+    a, inside = reg; rc = [t for t in range(3) if t != a]
+    return bool(inside[sl[rc[0]], sl[rc[1]]].any())
+
+
+def region_at(reg, pts):
+    """For points (n, 3) in voxels of the cropped stack: inside the turned box?"""
+    a, inside = reg; rc = [t for t in range(3) if t != a]
+    pts = np.asarray(pts).reshape(-1, 3).astype(np.int64)
+    return inside[np.clip(pts[:, rc[0]], 0, inside.shape[0] - 1), np.clip(pts[:, rc[1]], 0, inside.shape[1] - 1)]
 
 
 def raw_view(work):
@@ -517,7 +546,7 @@ def read_cells(work, measured_only=True):
     t = pd.read_csv(os.path.join(work, 'cells.csv'), low_memory=False)
     if measured_only:
         t = t[t.volume_vox.notna()].copy()
-    for c in ('edge_cut', 'measure_halo_cut', 'surface_cell', 'halo_cut', 'has_lumen', 'near_surface', 'oversize', 'dark_cell'):
+    for c in ('edge_cut', 'measure_halo_cut', 'surface_cell', 'halo_cut', 'has_lumen', 'near_surface', 'oversize', 'dark_cell', 'region_rim'):
         if c in t:
             t[c] = t[c].map(lambda v: str(v).strip().lower() == 'true')
     return t

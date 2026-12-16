@@ -250,7 +250,7 @@ surface), `depth_air` (the same with enclosed air spaces counted as outside), `l
 number counted from the surface: 1 = outermost, 0 = not a cell, -1 = not connected to a surface),
 `wall_response_beneath`, `wall_class_beneath` (and `..._air`: class of the tissue beneath the surface, equal to the
 own class in the interior), `bright_share`, `mean_z`, `dark_cell` (dark space reaching the outside, not tissue), `bbox_*`, and the flags `surface_cell` (touches the tissue surface; includes the grown rim),
-`near_surface`, `edge_cut` (cut by the stack or crop border), `oversize` (too large to be a cell),
+`near_surface`, `edge_cut` (cut by the stack or crop border), `region_rim` (only with a turned crop box: the cell touches a cell that was left out; it is whole, its neighbour count is not), `oversize` (too large to be a cell),
 `halo_cut` / `measure_halo_cut` (larger than the block overlap), `written_frac` (< 1 if a seam conflict trimmed it).
 
 ## Parameters (`config_used.json`; override with `--config`)

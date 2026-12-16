@@ -50,6 +50,9 @@ def main():
         user = json.load(open(a.config))
         cfg['seg'].update(user.pop('seg', {})); cfg.update(user)
     if a.crop:
+        if cfg.get('crop_region') and cfg.get('crop') != a.crop:
+            print('--crop replaces the turned box of the configuration file', flush=True)
+            cfg['crop_region'] = None
         cfg['crop'] = a.crop
     if a.peel_mode:
         cfg['peel_mode'] = a.peel_mode
@@ -89,6 +92,15 @@ def main():
 
     raw = mseg.open_raw(a.input, a.work)          # calibration always uses the WHOLE stack, also when a crop is set
     mseg.log(a.work, f'input {a.input} shape {raw.shape} dtype {raw.dtype}')
+    if cfg.get('crop_region'):
+        try:
+            ax, inside = mseg.crop_region(cfg, raw.shape)
+        except Exception as e:
+            raise SystemExit(f'crop_region is not readable ({e}): it is written by crop_napari.py as {{"axis": a, "polygon": [[r, c], ...]}}')
+        if not cfg.get('crop') or not inside.any():
+            raise SystemExit('crop_region lies outside the crop box: save the crop again with crop_napari.py')
+        mseg.log(a.work, f"turned crop box: outline in the {'-'.join(c for c in 'zyx' if c != 'zyx'[ax])} plane, {100 * inside.mean():.0f} % of the straight box {cfg['crop']} around it; "
+                         f'masks are made for the straight box, cells are kept when their centre point lies inside the turned box')
     mseg.log(a.work, f"tight mask: {bool(cfg['mask_refine'])} (level {cfg['mask_refine_frac']}, trim {cfg['mask_refine_trim']}, width {cfg['mask_refine_width']}); dark-cell share {cfg['dark_cell_share']}; drop dark cells at export: {bool(cfg['drop_dark_cells'])}")
     mseg.log(a.work, f"peel: mode {cfg['peel_mode']}, n {cfg['peel_n']}, air spaces count as outside: {bool(cfg['peel_air'])}, "
                      f"restricted to class: {cfg['peel_class']}, to evidence tier <=: {int(cfg['peel_max_tier']) or 'off'}")

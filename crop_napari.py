@@ -13,12 +13,18 @@ How to work
      side, and drag a rectangle there. Or stay in the top view, move the slider and press "First slice = here" /
      "Last slice = here".
   3. Fine adjustment: type numbers in the panel on the right, or pick napari's "select shapes" tool and drag a corner.
+  Turning the box: type an angle in "turn (degrees)", or pick napari's "select shapes" tool and drag the round handle
+     beside the box. The box turns in the view you are looking at and stays straight in the third direction. Best
+     order: draw the box with the right length and width, turn it, then drag it into place. Angle 0 makes it straight
+     again. A turned box is not resampled: the pipeline reads the original voxels of the straight box around it and
+     keeps the cells whose centre lies inside the turned box.
   The box is drawn yellow where the current slice lies inside it and grey where it lies outside.
   "Fit to tissue" puts the box around everything brighter than the background, plus a margin - a starting point.
   "Reset (whole scan)" starts again: the box becomes the whole scan, and the window goes back to the top view.
   4. Ctrl+S (or Save) writes CROP.json (default: SCAN_crop.json beside the scan) and prints the command to run.
      Nothing is copied: the pipeline reads the box from the full scan, and calibrates on the full scan.
   "Save cropped TIFF" also writes the box as a file of its own (for other programs; not needed by the pipeline).
+     For a turned box this is the straight box around it, with unchanged voxels, and a crop file that fits it.
 """
 import os, sys, json, argparse
 import numpy as np
@@ -78,6 +84,29 @@ def crop_string(box):
     return ','.join(f'{a}:{b}' for a, b in box)
 
 
+def rect_corners(centre, size, angle):
+    """Corners (4, 2) of a rectangle in a plane (row, column): `size` = (side along the rows, side along the columns)
+    before it is turned by `angle` degrees about its centre."""
+    t = np.deg2rad(angle); u = np.array([np.cos(t), np.sin(t)]); w = np.array([-np.sin(t), np.cos(t)])
+    a, b = size[0] / 2.0, size[1] / 2.0; c = np.asarray(centre, float)
+    return np.array([c - a * u - b * w, c - a * u + b * w, c + a * u + b * w, c + a * u - b * w])
+
+
+def rect_from_corners(v):
+    """(centre, size, angle) of the rectangle closest to four corners given in order (a sheared one keeps its long
+    side and its area). angle in degrees, -90 < angle <= 90."""
+    v = np.asarray(v, float); e_w = v[1] - v[0]; e_u = v[3] - v[0]
+    lu, lw = np.hypot(*e_u), np.hypot(*e_w); area = abs(e_u[0] * e_w[1] - e_u[1] * e_w[0])
+    if lu >= lw:
+        ang = np.degrees(np.arctan2(e_u[1], e_u[0])); lw = area / max(lu, 1e-9)
+    else:
+        ang = np.degrees(np.arctan2(e_w[1], e_w[0])) - 90.0; lu = area / max(lw, 1e-9)
+    ang = (ang + 90.0) % 180.0 - 90.0
+    if ang <= -90.0 + 1e-9:
+        ang = 90.0
+    return v.mean(0), (float(lu), float(lw)), float(ang)
+
+
 def parse_crop(crop, shape):
     box = []
     for r, s in zip(crop.split(','), shape):
@@ -87,8 +116,12 @@ def parse_crop(crop, shape):
 
 class CropTool:
     """State: box = [[z0, z1], [y0, y1], [x0, x1]] in voxels of the full scan (end exclusive).
-    One rectangle in the shapes layer shows the box in the plane on screen; drawing or editing it changes the box."""
+    One rectangle in the shapes layer shows the box in the plane on screen; drawing or editing it changes the box.
+    turn = None, or dict(axis, centre, size, angle): the box is turned in the plane of the two axes other than `axis`
+    (centre and size in that plane, voxels of the full scan, a voxel's centre at its whole number); `box` then holds
+    the straight box around it in that plane and the range along `axis`."""
     MIN = 8
+    STRAIGHT = 0.5                               # degrees: a rectangle turned by less than this counts as straight
 
     def __init__(self, path, viewer, factor=None, out=None):
         self.path = os.path.abspath(path); self.v = viewer
@@ -102,11 +135,16 @@ class CropTool:
         # scale and shift: the window's coordinates are voxels of the full scan
         self.image = viewer.add_image(self.ov, name=f'overview (1/{self.k})', colormap='gray', contrast_limits=(float(lo), float(hi)),
                                       scale=(self.k,) * 3, translate=(self.t,) * 3)
-        self.box = [[0, n] for n in self.shape]
+        self.box = [[0, n] for n in self.shape]; self.turn = None
         if os.path.exists(self.out):
             try:
-                self.box = parse_crop(json.load(open(self.out))['crop'], self.shape); self.status(f'box read from {self.out}')
+                d = json.load(open(self.out)); self.box = parse_crop(d['crop'], self.shape)
+                if d.get('crop_region'):
+                    c, size, ang = rect_from_corners(d['crop_region']['polygon'])
+                    self.turn = dict(axis=int(d['crop_region']['axis']), centre=c, size=size, angle=ang)
+                self.status(f'box read from {self.out}')
             except Exception as e:
+                self.box = [[0, n] for n in self.shape]; self.turn = None
                 self.status(f'could not read {self.out} ({e}); starting with the whole scan')
         # same shift as the image: napari shows a shape only in the slice whose (whole-numbered) position it carries
         self.shapes = viewer.add_shapes(ndim=3, name='box', edge_width=max(self.k, 2), edge_color='yellow', face_color='transparent',
@@ -137,7 +175,11 @@ class CropTool:
             h, (r, c) = pl; pos = float(self.v.dims.point[h])
             (r0, r1), (c0, c1) = self.box[r], self.box[c]
             v = np.zeros((4, 3)); v[:, h] = pos
-            v[:, r] = [r0 - 0.5, r0 - 0.5, r1 - 0.5, r1 - 0.5]; v[:, c] = [c0 - 0.5, c1 - 0.5, c1 - 0.5, c0 - 0.5]
+            if self.turn is not None and self.turn['axis'] == h:      # the view the box was turned in: its real outline
+                q = rect_corners(self.turn['centre'], self.turn['size'], self.turn['angle'])
+                v[:, min(r, c)] = q[:, 0]; v[:, max(r, c)] = q[:, 1]      # stored in (lower axis, higher axis) order
+            else:                                    # other views: the straight box (around the turned one)
+                v[:, r] = [r0 - 0.5, r0 - 0.5, r1 - 0.5, r1 - 0.5]; v[:, c] = [c0 - 0.5, c1 - 0.5, c1 - 0.5, c0 - 0.5]
             v -= self.t; v[:, h] = np.round(v[:, h])     # layer coordinates
             inside = self.box[h][0] - 0.5 <= pos <= self.box[h][1] - 0.5
             was_selected = len(self.shapes.selected_data) > 0 and str(self.shapes.mode) in ('select', 'direct')
@@ -185,10 +227,70 @@ class CropTool:
                 self._redraw()
             return
         box = [list(b) for b in self.box]
-        box[r] = [v[:, r].min() + 0.5, v[:, r].max() + 0.5]; box[c] = [v[:, c].min() + 0.5, v[:, c].max() + 0.5]
-        self.set_box(box, redraw=redraw)
+        if self.turn is not None and self.turn['axis'] != h:
+            # the box is turned in another view: here only its extent along the axis it is straight in can be changed
+            a = self.turn['axis']; box[a] = [v[:, a].min() + 0.5, v[:, a].max() + 0.5]
+            self.set_box(box, redraw=redraw, keep_turn=True)
+            self.status(f'the box is turned in the {self.plane_name(a)} view: only its {AX[a]} range was changed here\n' + self.describe())
+            return
+        lo, hi = min(r, c), max(r, c)                # the turn is stored in (lower axis, higher axis) order
+        centre, size, ang = rect_from_corners(v[:, [lo, hi]])
+        # the same rectangle can be written with its sides swapped and the angle 90 degrees off: stay near the angle before
+        prev = self.turn['angle'] if self.turn is not None else 0.0
+        alt = ang - 90.0 if ang > 0 else ang + 90.0
+        if abs(alt - prev) < abs(ang - prev):
+            ang, size = alt, size[::-1]
+        if min(abs(ang), abs(abs(ang) - 90.0)) < self.STRAIGHT:      # drawn new, or straight after the edit
+            box[r] = [v[:, r].min() + 0.5, v[:, r].max() + 0.5]; box[c] = [v[:, c].min() + 0.5, v[:, c].max() + 0.5]
+            self.set_box(box, redraw=redraw)
+        else:
+            self.set_turn(h, centre, size, ang, redraw=redraw)
 
-    def set_box(self, box, quiet=False, redraw=True):
+    def plane_name(self, axis):
+        return '-'.join(AX[t] for t in range(3) if t != axis)
+
+    def set_turn(self, axis, centre, size, angle, redraw=True, quiet=False):
+        """Turned box in the plane of the two axes other than `axis`; `box` becomes the straight box around it."""
+        size = (max(float(size[0]), self.MIN), max(float(size[1]), self.MIN))
+        self.turn = dict(axis=int(axis), centre=np.asarray(centre, float), size=size, angle=float(angle))
+        q = rect_corners(centre, size, angle); rc = [t for t in range(3) if t != axis]
+        box = [list(b) for b in self.box]
+        for i, t in enumerate(rc):
+            box[t] = [q[:, i].min() + 0.5, q[:, i].max() + 0.5]
+        return self.set_box(box, redraw=redraw, keep_turn=True, quiet=quiet)
+
+    def set_angle(self, angle):
+        """Turn the box in the view on screen to `angle` degrees about its centre (0 = straight)."""
+        pl = self._plane()
+        if pl is None:
+            self.status('switch to a 2D view to turn the box'); return None
+        h = pl[0]
+        if self.turn is not None and self.turn['axis'] != h:
+            self.status(f'the box is already turned in the {self.plane_name(self.turn["axis"])} view; it can be turned in one view only. '
+                        f'Go to that view, or set the angle to 0 there first')
+            for f in self.listeners:
+                f()
+            return None
+        rc = [t for t in range(3) if t != h]
+        if self.turn is not None:
+            centre, size = self.turn['centre'], self.turn['size']
+        else:
+            centre = [(self.box[t][0] + self.box[t][1] - 1) / 2.0 for t in rc]; size = [self.box[t][1] - self.box[t][0] for t in rc]
+        angle = (float(angle) + 90.0) % 180.0 - 90.0
+        if min(abs(angle), abs(abs(angle) - 90.0)) < self.STRAIGHT:
+            if abs(angle) > 45:
+                size = size[::-1]
+            box = [list(b) for b in self.box]
+            for i, t in enumerate(rc):
+                box[t] = [centre[i] - size[i] / 2.0 + 0.5, centre[i] + size[i] / 2.0 + 0.5]
+            return self.set_box(box)
+        return self.set_turn(h, centre, size, angle)
+
+    def set_box(self, box, quiet=False, redraw=True, keep_turn=False):
+        """Straight box. A turned box is given up, unless keep_turn (then only the range along its straight axis
+        and the straight box around it are taken from `box`)."""
+        if not keep_turn:
+            self.turn = None
         new = []
         for (a, b), n in zip(box, self.shape):
             a, b = sorted((int(np.floor(a + 0.5)), int(np.floor(b + 0.5))))
@@ -208,11 +310,25 @@ class CropTool:
     def set_limit(self, axis, end, value=None):
         """First (end=0) or last (end=1) slice of the box along `axis`; default value: where the slider stands."""
         p = int(round(float(self.v.dims.point[axis]))) if value is None else int(value)
+        if self.turn is not None and axis != self.turn['axis']:
+            self.status(f'the box is turned in the {self.plane_name(self.turn["axis"])} view: first and last slice can be set in that view only')
+            return self.box
         box = [list(b) for b in self.box]
         box[axis][end] = p if end == 0 else p + 1
         if box[axis][0] >= box[axis][1]:             # the other end gives way
             box[axis][1 - end] = box[axis][end] + self.MIN if end == 0 else box[axis][end] - self.MIN
-        return self.set_box(box)
+        return self.set_box(box, keep_turn=self.turn is not None)
+
+    def set_ranges(self, box):
+        """Numbers typed in the panel. For a turned box only the range along its straight axis can be typed."""
+        if self.turn is None:
+            return self.set_box(box)
+        a = self.turn['axis']; new = [list(b) for b in self.box]; new[a] = list(box[a])
+        changed_other = any(list(box[t]) != list(self.box[t]) for t in range(3) if t != a)
+        out = self.set_box(new, keep_turn=True, quiet=changed_other)
+        if changed_other:
+            self.status(f'the box is turned: its {self.plane_name(a)} outline is changed by dragging it in that view or by the angle, not by these numbers')
+        return out
 
     def hidden_axis(self):
         pl = self._plane(); return 0 if pl is None else pl[0]
@@ -237,18 +353,37 @@ class CropTool:
     def size(self):
         return [b - a for a, b in self.box]
 
+    def region(self, origin=(0, 0, 0)):
+        """The turned box as the pipeline reads it (crop_region), or None; positions count from `origin`."""
+        if self.turn is None:
+            return None
+        a = self.turn['axis']; rc = [t for t in range(3) if t != a]
+        q = rect_corners(self.turn['centre'], self.turn['size'], self.turn['angle']) - [origin[rc[0]], origin[rc[1]]]
+        return dict(axis=a, polygon=np.round(q, 2).tolist(), angle=round(self.turn['angle'], 2), size=[round(v, 2) for v in self.turn['size']])
+
     def describe(self):
         s = self.size(); n = int(np.prod(s)); tot = int(np.prod(self.shape)); bpv = np.dtype(self.raw.dtype).itemsize
-        return (f'box {crop_string(self.box)}  =  {s[0]} x {s[1]} x {s[2]} voxels (z, y, x), {n * bpv / 1e9:.2f} GB, '
-                f'{100 * n / tot:.0f} % of the scan')
+        straight = (f'box {crop_string(self.box)}  =  {s[0]} x {s[1]} x {s[2]} voxels (z, y, x), {n * bpv / 1e9:.2f} GB, '
+                    f'{100 * n / tot:.0f} % of the scan')
+        if self.turn is None:
+            return straight
+        a = self.turn['axis']; su, sw = self.turn['size']; nt = su * sw * s[a]
+        return (f'turned box: {su:.0f} x {sw:.0f} voxels in the {self.plane_name(a)} view, turned by {self.turn["angle"]:.1f} degrees, '
+                f'{AX[a]} {self.box[a][0]}:{self.box[a][1]}; about {100 * nt / tot:.0f} % of the scan\nstraight box around it: ' + straight)
 
     def command(self):
         here = os.path.dirname(os.path.abspath(__file__))
+        if self.turn is not None:                    # the outline does not fit into --crop: the crop file is the configuration file
+            return f'bash {os.path.join(here, "run_all.sh")} {self.path} WORKDIR {self.out}'
         return f'bash {os.path.join(here, "run_all.sh")} {self.path} WORKDIR --crop {crop_string(self.box)}'
 
     def save(self):
-        json.dump(dict(crop=crop_string(self.box)), open(self.out, 'w'), indent=1)
-        self.status(f'saved {self.out}\n{self.describe()}\nrun (add your other options, for example --tight-mask):\n  {self.command()}')
+        d = dict(crop=crop_string(self.box))
+        if self.turn is not None:
+            d['crop_region'] = self.region()
+        json.dump(d, open(self.out, 'w'), indent=1)
+        self.status(f'saved {self.out}\n{self.describe()}\nrun (add your other options, for example --tight-mask):\n  {self.command()}'
+                    + ('\n(a turned box is given as the crop file in third place, not with --crop)' if self.turn is not None else ''))
         return self.out
 
     def save_tif(self, path=None):
@@ -262,8 +397,13 @@ class CropTool:
                 yield np.ascontiguousarray(np.asarray(self.raw[z])[y0:y1, x0:x1])
         tifffile.imwrite(path, planes(), shape=shape, dtype=dt, bigtiff=int(np.prod(shape)) * dt.itemsize > 3.9e9,
                          photometric='minisblack', metadata=dict(axes='ZYX'))
-        self.status(f'wrote {path} ({shape[0]} x {shape[1]} x {shape[2]} voxels). Its positions count from the corner of the box; '
-                    f'for the pipeline prefer --crop on the full scan, which keeps the calibration on the full scan')
+        msg = (f'wrote {path} ({shape[0]} x {shape[1]} x {shape[2]} voxels). Its positions count from the corner of the box; '
+               f'for the pipeline prefer the crop on the full scan, which keeps the calibration on the full scan')
+        if self.turn is not None:                    # the straight box around the turned one, voxels unchanged, and a crop file for it
+            side = os.path.splitext(path)[0] + '_crop.json'
+            json.dump(dict(crop=crop_string([[0, n] for n in shape]), crop_region=self.region(origin=(z0, y0, x0))), open(side, 'w'), indent=1)
+            msg += f'\nThe file holds the straight box around the turned box, with unchanged voxels. The turned outline for this file: {side}'
+        self.status(msg)
         return path
 
     def status(self, msg):
@@ -277,11 +417,12 @@ def main(argv=None):
     a = ap.parse_args(argv)
     import napari
     from magicgui import magicgui
-    from magicgui.widgets import Container, SpinBox, PushButton, Label
+    from magicgui.widgets import Container, SpinBox, FloatSpinBox, PushButton, Label
     v = napari.Viewer(title=f'crop: {os.path.basename(a.scan)}'); tool = CropTool(a.scan, v, a.factor, a.out)
 
     spins = [[SpinBox(min=0, max=n, step=1, label=f'{AX[i]} {"from" if e == 0 else "to"}') for e in (0, 1)] for i, n in enumerate(tool.shape)]
     info = Label(value='')
+    angle = FloatSpinBox(min=-90.0, max=90.0, step=1.0, label='turn (degrees)')
     state = dict(busy=False)
 
     def show():
@@ -290,12 +431,22 @@ def main(argv=None):
             for e in (0, 1):
                 spins[i][e].value = tool.box[i][e]
         s = tool.size(); n = int(np.prod(s))
+        angle.value = 0.0 if tool.turn is None else tool.turn['angle']
         info.value = f'{s[0]} x {s[1]} x {s[2]} voxels\n{n * np.dtype(tool.raw.dtype).itemsize / 1e9:.2f} GB, {100 * n / np.prod(tool.shape):.0f} % of the scan'
+        if tool.turn is not None:
+            su, sw = tool.turn['size']
+            info.value = (f'turned box, {tool.plane_name(tool.turn["axis"])} view:\n{su:.0f} x {sw:.0f} voxels\n'
+                          f'numbers above: the straight box around it\n' + info.value)
         state['busy'] = False
 
     def typed(_=None):
         if not state['busy']:
-            tool.set_box([[spins[i][0].value, spins[i][1].value] for i in range(3)])
+            tool.set_ranges([[spins[i][0].value, spins[i][1].value] for i in range(3)])
+
+    def turned(_=None):
+        if not state['busy']:
+            tool.set_angle(angle.value)
+    angle.changed.connect(turned)
     for row in spins:
         for sp in row:
             sp.changed.connect(typed)
@@ -306,7 +457,7 @@ def main(argv=None):
     first = button('First slice = here', lambda: tool.set_limit(tool.hidden_axis(), 0))
     last = button('Last slice = here', lambda: tool.set_limit(tool.hidden_axis(), 1))
     panel = Container(widgets=[sp for row in spins for sp in row] + [
-        info, first, last, button('Fit to tissue', tool.fit_tissue), button('Reset (whole scan)', tool.reset),
+        angle, info, first, last, button('Fit to tissue', tool.fit_tissue), button('Reset (whole scan)', tool.reset),
         button('Save (Ctrl+S)', tool.save), button('Save cropped TIFF', tool.save_tif)])
     v.window.add_dock_widget(panel, area='right', name='crop box')
     v.bind_key('Control-s', lambda viewer: tool.save(), overwrite=True)

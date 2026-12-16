@@ -19,7 +19,7 @@ Input is one single-channel TIFF stack with isotropic voxels, 8-bit. Use a new w
 
 A full run is five steps, plus an optional validation; only steps 2 and 3 and the validation compute, the others are done at the screen. `SCAN.tif` is the scan and `WORK` a new work folder.
 
-1. **Crop (optional).** Drag a box over the part of the scan to process. Ctrl+S prints the `--crop` option for the next commands.
+1. **Crop (optional).** Drag a box over the part of the scan to process. Ctrl+S prints the `--crop` option for the next commands. The box can be turned; a turned box is passed as its crop file instead (see [Crop](#crop-python-crop_naparipy-scantif)).
 
    ```
    python crop_napari.py SCAN.tif
@@ -234,10 +234,20 @@ The scan is shown as a reduced overview; all numbers are voxels of the full scan
 | Roll dimensions (napari button, or Ctrl+E) | Side view, to drag the box in the third direction |
 | First slice = here, Last slice = here | Set the box ends from the slider position |
 | Six number fields | Exact values |
+| Turn (degrees) | Turns the box in the view on screen, about its centre; 0 makes it straight again |
+| Round handle beside the box (napari's "select shapes" tool) | Turns the box by hand; dragging the box moves it |
 | Fit to tissue | Box around everything brighter than the background, plus a margin |
 | Reset (whole scan) | Box back to the whole scan, top view |
 | Save (Ctrl+S) | Writes the crop file and prints the `--crop` option |
 | Save cropped TIFF | Writes the box as its own file; the pipeline does not need it |
+
+**A turned box.** Draw the box with the right length and width, turn it, then drag it into place. It can be turned in one view only and stays straight in the third direction. Save writes the outline into the crop file, and the pipeline takes that file in third place, where `--crop` would not fit:
+
+```
+bash run_all.sh SCAN.tif WORK SCAN_crop.json --tight-mask
+```
+
+Nothing is resampled. The masks are made for the straight box around the turned one, and a cell is kept, whole, when its centre point lies inside the turned box. Cells that touch a cell left out are whole too, but have `region_rim` set in `cells.csv`: their neighbour count is incomplete, and the cell layer near the outline can come out too high. "Save cropped TIFF" writes the straight box around the turned one with unchanged voxels, and a crop file that fits that TIFF.
 
 ### Organs: `python organs_napari.py WORK/organs`
 

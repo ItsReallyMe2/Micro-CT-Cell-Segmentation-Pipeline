@@ -28,7 +28,7 @@ import mseg
 
 
 def _block(args):
-    work, k, c, e, erode_n, use_air, pclass = args
+    work, k, c, e, erode_n, use_air, pclass, in_region = args
     raw, m, cfg = mseg.raw_view(work); seg = cfg['seg']
     tissue = mseg.sample_coarse(np.load(os.path.join(work, 'tissue2.npy'), mmap_mode='r'), e, 2) > 0
     inner = tuple(slice(a.start - b.start, a.stop - b.start) for a, b in zip(c, e))
@@ -56,6 +56,15 @@ def _block(args):
         lab[fill] = grown[fill]; del grown, fill
     rep = info['rep'] + np.array([s.start for s in e])
     own = np.all((rep >= [s.start for s in c]) & (rep < [s.stop for s in c]), axis=1); own[0] = False
+    lost = np.zeros(n + 1, bool)
+    if in_region:                                 # turned crop box: a cell is kept, whole, when its centre point lies inside
+        inside = mseg.region_at(mseg.crop_region(cfg, m['shape']), rep); inside[0] = True
+        own &= inside
+        for ax in range(3):                       # ... and flagged when a cell it touches is not kept (neighbours incomplete)
+            a_ = lab[tuple(slice(0, -1) if i == ax else slice(None) for i in range(3))]
+            b_ = lab[tuple(slice(1, None) if i == ax else slice(None) for i in range(3))]
+            mm = (a_ != b_) & (a_ > 0) & (b_ > 0); pa, pb = a_[mm], b_[mm]
+            lost[pa[~inside[pb]]] = True; lost[pb[~inside[pa]]] = True
     ids = np.flatnonzero(own)
     if len(ids) == 0:
         return k, None, 0
@@ -80,7 +89,7 @@ def _block(args):
     np.savez(path, labels=out[bb], origin=np.array([e[i].start + bb[i].start for i in range(3)]),
              rep=rep[ids], n_pieces=info['n_pieces'][ids], seed_snr=info['seed_snr'][ids], lumen_frac=info['lumen_frac'][ids],
              persistence=info['persistence'][ids], lumen_radius=info['lumen_radius'][ids],
-             vol=vol[1:], surface=surf[1:], halo_cut=cut[1:])
+             vol=vol[1:], surface=surf[1:], halo_cut=cut[1:], region_rim=lost[ids])
     return k, path, len(ids)
 
 
@@ -146,7 +155,13 @@ def main():
         if os.path.exists(os.path.join(work, name)):                                                   # earlier segmentation: no longer valid
             os.remove(os.path.join(work, name))
     tissue2 = np.load(os.path.join(work, 'tissue2.npy'), mmap_mode='r')
-    tasks = [(work, k, c, e, erode_n, use_air, pclass) for k, c, e in mseg.iter_blocks(shape, cfg['block'], cfg['halo']) if mseg.sample_coarse(tissue2, c, 2).any()]
+    tasks = [(work, k, c, e, erode_n, use_air, pclass, False) for k, c, e in mseg.iter_blocks(shape, cfg['block'], cfg['halo']) if mseg.sample_coarse(tissue2, c, 2).any()]
+    reg = mseg.crop_region(cfg, m['shape'])
+    if reg is not None:                           # turned crop box: only blocks that hold part of it. The first pass of
+        n_all = len(tasks)                        #   peel mode 'erode' keeps every object of these blocks (air spaces at the rim)
+        tasks = [t[:7] + (not a.first_pass,) for t in tasks if mseg.region_in_block(reg, t[2])]
+        mseg.log(work, f'turned crop box: {len(tasks)} of {n_all} blocks with tissue hold part of it'
+                       + ('' if a.first_pass else '; a cell is kept, whole, when its centre point lies inside'))
     nw = mseg.n_workers(cfg, 60, (cfg['block'] + 2 * cfg['halo']) ** 3)
     if erode_n > 0:
         mseg.log(work, f"peel mode erode: no cells within {erode_n:g} voxels of the {'outer surface or an enclosed air space' if use_air else 'outer tissue surface'}"
@@ -183,6 +198,8 @@ def main():
                                           lumen_radius=d['lumen_radius'], persistence=d['persistence'],
                                           written_frac=written / np.maximum(d['vol'], 1),
                                           surface_cell=d['surface'], halo_cut=d['halo_cut'])))
+            if reg is not None and not a.first_pass:
+                tabs[-1]['region_rim'] = d['region_rim']
             vols.append(d['vol']); offset += n
             if done % 20 == 0 or done == len(tasks):
                 mseg.log(work, f'  blocks {done}/{len(tasks)}, cells so far {offset}')
