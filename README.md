@@ -238,10 +238,13 @@ The scan is shown as a reduced overview; all numbers are voxels of the full scan
 | Round handle beside the box (napari's "select shapes" tool) | Turns the box by hand; dragging the box moves it |
 | Fit to tissue | Box around everything brighter than the background, plus a margin |
 | Reset (whole scan) | Box back to the whole scan, top view |
+| 3D view on / off | The scan in 3D with the box, straight or turned, as a yellow frame |
+| Show the cut (turned box) | Opens the turned box straightened in a second window: slider through its thickness, picture along its length |
+| Save the cut as TIFF (viewing only) | Writes that straightened view; grey values are original, positions are re-arranged |
 | Save (Ctrl+S) | Writes the crop file and prints the `--crop` option |
 | Save cropped TIFF | Writes the box as its own file; the pipeline does not need it |
 
-**A turned box.** Draw the box with the right length and width, turn it, then drag it into place. It can be turned in one view only and stays straight in the third direction. Save writes the outline into the crop file, and the pipeline takes that file in third place, where `--crop` would not fit:
+**A turned box.** Draw the box with the right length and width, turn it, then drag it into place. It can be turned in one view only and stays straight in the third direction. In the side views a turned box is drawn as the part of it that the slice on screen cuts through, so a thin box looks thin there too; where the slice misses it, the straight box around it is shown in grey. Save writes the outline into the crop file, and the pipeline takes that file in third place, where `--crop` would not fit:
 
 ```
 bash run_all.sh SCAN.tif WORK SCAN_crop.json --tight-mask
