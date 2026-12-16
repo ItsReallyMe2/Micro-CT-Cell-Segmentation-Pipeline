@@ -160,7 +160,7 @@ def main():
     if reg is not None:                           # turned crop box: only blocks that hold part of it. The first pass of
         n_all = len(tasks)                        #   peel mode 'erode' keeps every object of these blocks (air spaces at the rim)
         tasks = [t[:7] + (not a.first_pass,) for t in tasks if mseg.region_in_block(reg, t[2])]
-        mseg.log(work, f'turned crop box: {len(tasks)} of {n_all} blocks with tissue hold part of it'
+        mseg.log(work, f'crop region: {len(tasks)} of {n_all} blocks with tissue hold part of it'
                        + ('' if a.first_pass else '; a cell is kept, whole, when its centre point lies inside'))
     nw = mseg.n_workers(cfg, 60, (cfg['block'] + 2 * cfg['halo']) ** 3)
     if erode_n > 0:

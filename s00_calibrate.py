@@ -28,6 +28,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--input', required=True); ap.add_argument('--work', required=True)
     ap.add_argument('--config'); ap.add_argument('--crop')
+    ap.add_argument('--crop-margin', help="voxels, or 'full': make the masks on the crop box enlarged by this much and keep the cells whose centre lies inside the box (for a box that cuts through tissue)")
     ap.add_argument('--peel-mode', choices=mseg.PEEL_MODES, help='peeling of the outer layers (default: none)')
     ap.add_argument('--peel', type=float, help='layers: number of cell layers; depth and erode: voxels')
     ap.add_argument('--peel-air', action='store_true', help='count enclosed air spaces as outside as well')
@@ -54,6 +55,8 @@ def main():
             print('--crop replaces the turned box of the configuration file', flush=True)
             cfg['crop_region'] = None
         cfg['crop'] = a.crop
+    if a.crop_margin is not None:
+        cfg['crop_margin'] = a.crop_margin
     if a.peel_mode:
         cfg['peel_mode'] = a.peel_mode
     if a.peel is not None:
@@ -92,15 +95,33 @@ def main():
 
     raw = mseg.open_raw(a.input, a.work)          # calibration always uses the WHOLE stack, also when a crop is set
     mseg.log(a.work, f'input {a.input} shape {raw.shape} dtype {raw.dtype}')
+    mg = cfg.get('crop_margin') or 0
+    try:
+        mg = 10 ** 9 if str(mg).strip().lower() == 'full' else int(float(mg))
+    except ValueError:
+        raise SystemExit(f"crop margin must be a number of voxels or 'full', not {mg!r}")
+    if mg > 0 and cfg.get('crop') and not cfg.get('crop_inner'):      # crop_inner: the margin is already in `crop` (config_used.json re-used)
+        inner = mseg.parse_crop(cfg['crop'], raw.shape)
+        reg = dict(cfg['crop_region']) if cfg.get('crop_region') else dict(axis=0, polygon=[[inner[1].start - 0.5, inner[2].start - 0.5], [inner[1].start - 0.5, inner[2].stop - 0.5],
+                                                                                           [inner[1].stop - 0.5, inner[2].stop - 0.5], [inner[1].stop - 0.5, inner[2].start - 0.5]])
+        ax = int(reg['axis']); reg.setdefault('range', [inner[ax].start, inner[ax].stop])
+        cfg['crop_inner'] = ','.join(f'{s.start}:{s.stop}' for s in inner); cfg['crop_region'] = reg
+        cfg['crop'] = ','.join(f'{max(s.start - mg, 0)}:{min(s.stop + mg, n)}' for s, n in zip(inner, raw.shape))
+        json.dump(cfg, open(os.path.join(a.work, 'config_used.json'), 'w'), indent=1)
+        mseg.log(a.work, f"crop margin {'full' if mg >= 10 ** 9 else mg}: masks and segmentation work on the box {cfg['crop']}; cells are kept, whole, when their centre point "
+                         f"lies inside the crop {cfg['crop_inner']}. Positions in the outputs count from the corner of the larger box")
+    elif mg > 0 and not cfg.get('crop'):
+        mseg.log(a.work, 'crop margin: no crop is set, nothing to enlarge')
     if cfg.get('crop_region'):
         try:
-            ax, inside = mseg.crop_region(cfg, raw.shape)
+            ax, inside, _ = mseg.crop_region(cfg, raw.shape)
         except Exception as e:
             raise SystemExit(f'crop_region is not readable ({e}): it is written by crop_napari.py as {{"axis": a, "polygon": [[r, c], ...]}}')
         if not cfg.get('crop') or not inside.any():
             raise SystemExit('crop_region lies outside the crop box: save the crop again with crop_napari.py')
-        mseg.log(a.work, f"turned crop box: outline in the {'-'.join(c for c in 'zyx' if c != 'zyx'[ax])} plane, {100 * inside.mean():.0f} % of the straight box {cfg['crop']} around it; "
-                         f'masks are made for the straight box, cells are kept when their centre point lies inside the turned box')
+        if not cfg.get('crop_inner') or 'angle' in cfg['crop_region']:
+            mseg.log(a.work, f"turned crop box: outline in the {'-'.join(c for c in 'zyx' if c != 'zyx'[ax])} plane, {100 * inside.mean():.0f} % of the straight box {cfg['crop']} around it; "
+                             f'masks are made for the straight box, cells are kept when their centre point lies inside the turned box')
     mseg.log(a.work, f"tight mask: {bool(cfg['mask_refine'])} (level {cfg['mask_refine_frac']}, trim {cfg['mask_refine_trim']}, width {cfg['mask_refine_width']}); dark-cell share {cfg['dark_cell_share']}; drop dark cells at export: {bool(cfg['drop_dark_cells'])}")
     mseg.log(a.work, f"peel: mode {cfg['peel_mode']}, n {cfg['peel_n']}, air spaces count as outside: {bool(cfg['peel_air'])}, "
                      f"restricted to class: {cfg['peel_class']}, to evidence tier <=: {int(cfg['peel_max_tier']) or 'off'}")

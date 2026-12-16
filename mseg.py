@@ -223,6 +223,11 @@ PIPELINE_DEFAULTS = dict(
     crop_region=None,        # turned box of crop_napari.py: {"axis": a, "polygon": [[r, c], ...]} = outline in the plane of the
                              #   two other axes, in voxels of the input stack, valid for every position along axis a. `crop`
                              #   is then the straight box around it. Cells are kept when their centre point lies inside.
+                             #   Optional "range": [from, to] along axis a (voxels of the input stack).
+    crop_margin=0,           # voxels ('full' = up to the whole stack): masks and segmentation work on the crop box enlarged
+                             #   by this much on every side, and cells are kept when their centre point lies inside the
+                             #   original box. For a box that cuts through tissue, above all a thin one: the tissue mask
+                             #   takes dark space that touches the border of its box for outside air.
     voxel_size_um=1.0,       # UNKNOWN for these scans: set when calibrated; 1.0 means "voxels"
     # --- peeling of the outer layers (REFERENCE.md: "Peeling the outer layers")
     peel_mode='none',        # 'none' | 'layers' (whole cell layers, at export) | 'depth' (cells by depth, at export)
@@ -351,8 +356,9 @@ def parse_crop(crop, shape):
 
 
 def crop_region(cfg, full_shape):
-    """The turned crop box, or None. Returns (axis a, inside): `inside` is a bool image over the two other axes of
-    the CROPPED stack, the outline filled."""
+    """The region of the working box in which cells are kept (turned crop box, or the original box of a run with
+    crop_margin), or None. Returns (axis a, inside, rng): `inside` is a bool image over the two other axes of the
+    CROPPED stack, the outline filled; rng = (from, to) along axis a in the cropped stack, or None for all of it."""
     reg = cfg.get('crop_region')
     if not reg:
         return None
@@ -360,20 +366,28 @@ def crop_region(cfg, full_shape):
     a = int(reg['axis']); rc = [t for t in range(3) if t != a]; sl = parse_crop(cfg['crop'], full_shape)
     poly = np.asarray(reg['polygon'], float) - [sl[rc[0]].start, sl[rc[1]].start]
     inside = polygon2mask((sl[rc[0]].stop - sl[rc[0]].start, sl[rc[1]].stop - sl[rc[1]].start), poly)
-    return a, inside
+    rng = None
+    if reg.get('range'):
+        rng = (int(reg['range'][0]) - sl[a].start, int(reg['range'][1]) - sl[a].start)
+    return a, inside, rng
 
 
 def region_in_block(reg, sl):
     """Does the block `sl` (slices in the cropped stack) hold any part of the turned box?"""
-    a, inside = reg; rc = [t for t in range(3) if t != a]
+    a, inside, rng = reg; rc = [t for t in range(3) if t != a]
+    if rng is not None and (sl[a].stop <= rng[0] or sl[a].start >= rng[1]):
+        return False
     return bool(inside[sl[rc[0]], sl[rc[1]]].any())
 
 
 def region_at(reg, pts):
     """For points (n, 3) in voxels of the cropped stack: inside the turned box?"""
-    a, inside = reg; rc = [t for t in range(3) if t != a]
+    a, inside, rng = reg; rc = [t for t in range(3) if t != a]
     pts = np.asarray(pts).reshape(-1, 3).astype(np.int64)
-    return inside[np.clip(pts[:, rc[0]], 0, inside.shape[0] - 1), np.clip(pts[:, rc[1]], 0, inside.shape[1] - 1)]
+    ok = inside[np.clip(pts[:, rc[0]], 0, inside.shape[0] - 1), np.clip(pts[:, rc[1]], 0, inside.shape[1] - 1)]
+    if rng is not None:
+        ok = ok & (pts[:, a] >= rng[0]) & (pts[:, a] < rng[1])
+    return ok
 
 
 def raw_view(work):

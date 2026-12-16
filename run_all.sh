@@ -4,13 +4,17 @@
 #   bash run_all.sh SCAN.tif WORKDIR [CONFIG.json] [--peel-mode MODE] [--peel N] [--peel-air]
 #                    [--peel-class CLASS] [--peel-max-tier K] [--tight-mask] [--drop-dark-cells] [--skip-volumes]
 #                    [--tight-mask-level F] [--tight-mask-trim N] [--tight-mask-width W] [--dark-cell-share S]
-#                    [--stop-after-masks] [--organs KITDIR] [--crop z0:z1,y0:y1,x0:x1] [--mask-signal]
+#                    [--stop-after-masks] [--organs KITDIR] [--crop z0:z1,y0:y1,x0:x1] [--crop-margin N|full] [--mask-signal]
 #                    [--proofread | --no-proofread]
 #                    [--validate [clear|unresolved|dense|all]] [--validate-scale 1|2|3] [--validate-max-blocks N]
 #
 # Part of the scan only (default: whole file):
 #   --crop 1000:1700,130:800,200:900   process only this box (voxels: slices, rows, columns); positions in all outputs
 #                                   are counted from the corner of the box; the calibration still uses the whole file
+#   --crop-margin 200 | full        for a box that cuts through tissue, above all a thin one: masks and segmentation work
+#                                   on the box enlarged by this many voxels on every side (full: the whole file), and the
+#                                   cells whose centre lies inside the box are kept, whole. Positions then count from the
+#                                   corner of the larger box
 # Your own organs (default: automatic geometric pieces):
 #   --stop-after-masks              stop after the masks (minutes) and write WORKDIR/organs for  python organs_napari.py WORKDIR/organs
 #   --organs WORKDIR/organs         same command again with this flag: full run; cell table, MorphoGraphX stacks and QC use
@@ -59,7 +63,7 @@ while [ $# -gt 0 ]; do
         --tight-mask)      TIGHT=1; shift ;;
         --tight-mask-level|--tight-mask-trim|--tight-mask-width|--dark-cell-share|--crop) [ $# -ge 2 ] || usage 2; EXTRA+=("$1" "$2"); shift 2 ;;
         --validate) if [ $# -ge 2 ] && [[ "$2" =~ ^(clear|unresolved|dense|all)$ ]]; then EXTRA+=("$1" "$2"); shift 2; else EXTRA+=("$1" clear); shift; fi ;;
-        --validate-scale|--validate-max-blocks) [ $# -ge 2 ] || usage 2; EXTRA+=("$1" "$2"); shift 2 ;;
+        --validate-scale|--validate-max-blocks|--crop-margin) [ $# -ge 2 ] || usage 2; EXTRA+=("$1" "$2"); shift 2 ;;
         --drop-dark-cells) NODARK=1; shift ;;
         --stop-after-masks) STOP=1; shift ;;
         --mask-signal) MASKSIG=1; shift ;;

@@ -70,6 +70,7 @@ bash run_all.sh SCAN.tif WORK [CONFIG.json] [flags]
 | Flag | What it does | Default |
 | --- | --- | --- |
 | `--crop z0:z1,y0:y1,x0:x1` | Process only this box (slices, rows, columns). Positions in the outputs count from the corner of the box; calibration still uses the whole file. | whole file |
+| `--crop-margin N` or `--crop-margin full` | For a box that cuts through tissue, above all a thin one. Masks and segmentation work on the box enlarged by N voxels on every side (`full`: the whole file), and the cells whose centre lies inside the box are kept, whole. Without it, cells are cut at the box faces and dark space touching a face counts as outside air. Positions then count from the corner of the larger box; kept cells that touch a cell left out get `region_rim`. | 0 |
 | `--stop-after-masks` | Stop after the masks and write `WORK/organs` for the organ tool. | off |
 | `--organs WORK/organs` | Full run that uses the organs you marked in the cell table, the stacks and QC. No stacks for `other`. | automatic pieces |
 | `--proofread` | Write a clean-up package per automatic piece of at least 200 cells, in a run without `--organs`. | off |
@@ -249,6 +250,8 @@ The scan is shown as a reduced overview; all numbers are voxels of the full scan
 ```
 bash run_all.sh SCAN.tif WORK SCAN_crop.json --tight-mask
 ```
+
+A thin box, turned or straight, should be run with `--crop-margin` (flags table above), and always on the full scan: a thin cropped TIFF has no empty background for the calibration.
 
 Nothing is resampled. The masks are made for the straight box around the turned one, and a cell is kept, whole, when its centre point lies inside the turned box. Cells that touch a cell left out are whole too, but have `region_rim` set in `cells.csv`: their neighbour count is incomplete, and the cell layer near the outline can come out too high. "Save cropped TIFF" writes the straight box around the turned one with unchanged voxels, and a crop file that fits that TIFF.
 

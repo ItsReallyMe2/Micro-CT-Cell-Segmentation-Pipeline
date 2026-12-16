@@ -114,15 +114,19 @@ def main():
                 cen.append(cz); kk += 1
                 if kk == per:
                     break
-        with ProcessPoolExecutor(mseg.n_workers(cfg)) as ex:
-            xb = pd.DataFrame(list(ex.map(_xb, [(work, c, n) for c in cen])))
-        xb['wall_response'] = [float(resp4[tuple(np.array([r.z, r.y, r.x]) // 4)]) for r in xb.itertuples()]
-        xb.to_csv(os.path.join(qc, 'crossband_calibration.csv'), index=False)
-        bins = xb.groupby(pd.cut(xb.wall_response, edges), observed=True).agg(
-            cubes=('z_wall', 'size'), share_walls_detected=('z_wall', lambda v: (v > 2).mean()), z_wall_median=('z_wall', 'median'),
-            seeds=('seeds', 'mean'), seeds_surrogate=('seeds_surr', 'mean'))
-        bins.to_csv(os.path.join(qc, 'crossband_calibration_bins.csv'))
-        mseg.log(work, f'cross-band wall test ({len(xb)} cubes; class thresholds in use {cfg["class_thresholds"]}):\n' + bins.round(2).to_string())
+        if not cen:                               # a thin box: no cube of this size lies completely inside tissue
+            mseg.log(work, f'cross-band wall test skipped: no cube of {n} voxels fits into the tissue of this box '
+                           f'(a thin crop; --crop-margin gives the test room)')
+        else:
+            with ProcessPoolExecutor(mseg.n_workers(cfg)) as ex:
+                xb = pd.DataFrame(list(ex.map(_xb, [(work, c, n) for c in cen])))
+            xb['wall_response'] = [float(resp4[tuple(np.array([r.z, r.y, r.x]) // 4)]) for r in xb.itertuples()]
+            xb.to_csv(os.path.join(qc, 'crossband_calibration.csv'), index=False)
+            bins = xb.groupby(pd.cut(xb.wall_response, edges), observed=True).agg(
+                cubes=('z_wall', 'size'), share_walls_detected=('z_wall', lambda v: (v > 2).mean()), z_wall_median=('z_wall', 'median'),
+                seeds=('seeds', 'mean'), seeds_surrogate=('seeds_surr', 'mean'))
+            bins.to_csv(os.path.join(qc, 'crossband_calibration_bins.csv'))
+            mseg.log(work, f'cross-band wall test ({len(xb)} cubes; class thresholds in use {cfg["class_thresholds"]}):\n' + bins.round(2).to_string())
     # ---- pictures
     import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
     from skimage.segmentation import find_boundaries
