@@ -301,8 +301,19 @@ Each stage can be run on its own on an existing work folder, so exports, organs 
 | `python s07_proofread.py import --pkg PACKAGE` | Measures the corrected cells and scores the automatic result against them | `--labels FILE` (a corrected stack from another program) |
 | `python s08_analyze.py --pkg PACKAGE` | Cell sizes and directional lengths of one organ | `--use auto/corrected`, `--axis dz,dy,dx`, `--bin VOXELS`, `--min-n 5` |
 | `python s09_all_organs.py --work WORK` | Analysis of every named organ, combined | `--kit DIR`, `--packages DIR`, `--use best/auto`, `--min-cells 50`, `--workers N` |
+| `python s10_regions.py --work WORK --name NAME --box z0:z1,y0:y1,x0:x1` | Cuts a named region of interest out of the run into `WORK/regions/NAME`: cell table, label stack and image stack. Every cell whose centroid lies in the box is taken, whole. Hand corrections that were imported are used. | `--auto-only`, `--pad 2`, `--out DIR`, `--scan FILE`, `--no-signal` |
 
 For a run that was segmented without organs, mark them afterwards with `s06_organs.py prepare`, the organ tool, then `s06_organs.py apply --work WORK --write-cells` and `s04_export.py --work WORK --skip-volumes --mask-signal`.
+
+### Regions of interest after the run
+
+A region is a box in voxels of the scan, with a name. Read the six numbers off the crop tool (`python crop_napari.py SCAN.tif`, drag the box, do not save), then:
+
+```
+python s10_regions.py --work WORK --name pedicel_L --box 537:761,323:599,425:790
+```
+
+`WORK/regions/pedicel_L` then holds `pedicel_L_cells.csv`, `pedicel_L_labels.tif`, `pedicel_L_signal.tif`, a `README.md` for whoever receives the folder and `COLUMNS.md` with the meaning of every column. `WORK/regions/cells_all_regions.csv` holds the tables of all regions together, with the column `region`. Regions do not change the run and may overlap. Cells are never cut at the box: the stacks are as large as the cells need.
 
 ## Outputs
 
