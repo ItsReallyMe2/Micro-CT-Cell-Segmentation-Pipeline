@@ -111,8 +111,11 @@ class Package:
         self.excluded = set()
         if os.path.exists(p) and self.source == 'corrected':
             e = pd.read_csv(p)
-            if {'z', 'y', 'x'} <= set(e.columns):   # found by position, so label numbers may have changed since
-                self.excluded = set(int(v) for v in self.labels[e.z.values, e.y.values, e.x.values]) - {0}
+            if len(e) == 0:                         # saved without any cell left out: only the header line
+                pass
+            elif {'z', 'y', 'x'} <= set(e.columns):  # found by position, so label numbers may have changed since
+                q = e[['z', 'y', 'x']].astype(np.int64).values
+                self.excluded = set(int(v) for v in self.labels[q[:, 0], q[:, 1], q[:, 2]]) - {0}
             else:
                 self.excluded = set(e.local_label.astype(int))
 
