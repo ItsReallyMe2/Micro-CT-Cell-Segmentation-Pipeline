@@ -10,7 +10,13 @@ Hand corrections are used where they exist: if a clean-up package of the run (WO
 labels that were imported (s07_proofread.py import), the cells that were split, merged, redrawn or deleted there are
 taken from the package, all other cells from the run. --auto-only ignores the packages.
 
+A turned box of the crop tool works too. Either give the numbers of its panel: the straight box around it as --box,
+the angle as --turn and the two sides as --turn-size (the panel line "414 x 189 voxels" is --turn-size 414,189); the
+turned box is then centred in the straight one. Or save the box in the crop tool and give that file as --crop-file,
+which is exact to the hundredth of a voxel.
+
 Usage:  python s10_regions.py --work WORKDIR --name NAME --box z0:z1,y0:y1,x0:x1
+                              [--turn DEGREES --turn-size A,B [--turn-axis 0]] | [--crop-file CROP.json in place of --box]
                               [--out DIR] [--pad 2] [--auto-only] [--scan FILE] [--no-signal]
 Writes WORKDIR/regions/NAME/:
   NAME_cells.csv     one row per cell: the columns of cells.csv (see COLUMNS.md) plus local_label, region, source,
@@ -43,6 +49,27 @@ def parse_box(text, shape):
     if len(out) != 3:
         raise SystemExit(f'box {text}: expected z0:z1,y0:y1,x0:x1')
     return out
+
+
+def rect_corners(centre, size, angle):
+    """As in crop_napari.py: corners (4, 2) of a rectangle in a plane (lower axis, higher axis); `size` = (side along
+    the lower axis, side along the higher axis) before it is turned by `angle` degrees about its centre."""
+    t = np.deg2rad(angle); u = np.array([np.cos(t), np.sin(t)]); w = np.array([-np.sin(t), np.cos(t)])
+    a, b = size[0] / 2.0, size[1] / 2.0; c = np.asarray(centre, float)
+    return np.array([c - a * u - b * w, c - a * u + b * w, c + a * u + b * w, c + a * u - b * w])
+
+
+def in_outline(poly, p, q):
+    """Points (p, q) inside a convex outline (n, 2)? A voxel's centre lies at its whole number."""
+    poly = np.asarray(poly, float); p = np.asarray(p, float); q = np.asarray(q, float)
+    sign = None; ok = np.ones(len(p), bool)
+    for i in range(len(poly)):
+        a, b = poly[i], poly[(i + 1) % len(poly)]
+        cr = (b[0] - a[0]) * (q - a[1]) - (b[1] - a[1]) * (p - a[0])
+        if sign is None:
+            c = poly.mean(0); sign = np.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+        ok &= (cr * sign >= 0)
+    return ok
 
 
 def truth(s):
@@ -85,14 +112,34 @@ def corrected_packages(work, off):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    ap.add_argument('--work', required=True); ap.add_argument('--name', required=True); ap.add_argument('--box', required=True)
+    ap.add_argument('--work', required=True); ap.add_argument('--name', required=True); ap.add_argument('--box')
+    ap.add_argument('--turn', type=float); ap.add_argument('--turn-size'); ap.add_argument('--turn-axis', type=int, default=0, choices=(0, 1, 2))
+    ap.add_argument('--crop-file')
     ap.add_argument('--out'); ap.add_argument('--pad', type=int, default=2); ap.add_argument('--auto-only', action='store_true')
     ap.add_argument('--scan'); ap.add_argument('--no-signal', action='store_true')
     a = ap.parse_args(); work = a.work; name = a.name
     if not name.replace('_', '').replace('-', '').replace('.', '').isalnum():
         raise SystemExit('--name: letters, digits, _ - . only (it becomes a folder and file name)')
     cfg = json.load(open(os.path.join(work, 'config_used.json'))); m = json.load(open(os.path.join(work, 'manifest.json')))
-    full = tuple(m['shape']); box = parse_box(a.box, full)
+    full = tuple(m['shape']); turned = None
+    if a.crop_file:                                   # a box saved by the crop tool, straight or turned
+        cj = json.load(open(a.crop_file)); a.box = cj['crop']
+        if cj.get('crop_region'):
+            turned = dict(axis=int(cj['crop_region']['axis']), polygon=np.asarray(cj['crop_region']['polygon'], float),
+                          angle=cj['crop_region'].get('angle'), size=cj['crop_region'].get('size'))
+    if not a.box:
+        raise SystemExit('give the box: --box z0:z1,y0:y1,x0:x1 or --crop-file FILE')
+    box = parse_box(a.box, full)
+    if a.turn is not None or a.turn_size:
+        if a.turn is None or not a.turn_size or a.crop_file:
+            raise SystemExit('a turned box needs --turn DEGREES and --turn-size A,B together (the two sides in the crop tool panel), without --crop-file')
+        size = [float(v) for v in a.turn_size.replace('x', ',').split(',')]; ax = a.turn_axis; rc = [i for i in range(3) if i != ax]
+        centre = [(box[i][0] + box[i][1]) / 2.0 - 0.5 for i in rc]             # the turned box is centred in the straight one
+        turned = dict(axis=ax, polygon=rect_corners(centre, size, a.turn), angle=a.turn, size=size)
+        ext = turned['polygon'].max(0) - turned['polygon'].min(0); have = [box[i][1] - box[i][0] for i in rc]
+        if max(abs(ext[0] - have[0]), abs(ext[1] - have[1])) > 3:
+            raise SystemExit(f'--turn {a.turn} with --turn-size {a.turn_size} gives a straight box of {ext[0]:.0f} x {ext[1]:.0f} voxels around it, but --box is '
+                             f'{have[0]} x {have[1]} there: check the numbers (sides in the order of the crop tool panel) and --turn-axis')
     wb = parse_box(cfg['crop'], full) if cfg.get('crop') else [(0, n) for n in full]       # the box the run worked on
     off = np.array([b[0] for b in wb]); wshape = tuple(b[1] - b[0] for b in wb); vs = float(cfg.get('voxel_size_um', 1.0))
     t = pd.read_csv(os.path.join(work, 'cells.csv'), low_memory=False); t = t[t.volume_vox.notna()].copy()
@@ -100,7 +147,14 @@ def main():
         if c in t:
             t[c] = truth(t[c])
     n_run = int(m['n_cells'])
-    inside = lambda z, y, x: (z >= box[0][0]) & (z < box[0][1]) & (y >= box[1][0]) & (y < box[1][1]) & (x >= box[2][0]) & (x < box[2][1])
+    def inside(z, y, x):
+        ok = np.asarray((z >= box[0][0]) & (z < box[0][1]) & (y >= box[1][0]) & (y < box[1][1]) & (x >= box[2][0]) & (x < box[2][1]))
+        if turned is not None:                        # also inside the turned outline, in the plane it was turned in
+            co = [np.asarray(z, float), np.asarray(y, float), np.asarray(x, float)]; rc = [i for i in range(3) if i != turned['axis']]
+            ok = ok & in_outline(turned['polygon'], co[rc[0]], co[rc[1]])
+        return ok
+    what = f'box {a.box}' if turned is None else (f"turned box: {turned['size'][0]:.0f} x {turned['size'][1]:.0f} voxels in the {'-'.join('zyx'[i] for i in range(3) if i != turned['axis'])} plane, "
+                                                   f"turned by {turned['angle']} degrees, {'zyx'[turned['axis']]} {box[turned['axis']][0]}:{box[turned['axis']][1]}; straight box around it {a.box}")
     t['source'] = 'automatic'; t['package'] = ''; t['excluded'] = False
     # ---- hand corrections: automatic cells that no longer exist as they were are replaced by the corrected ones
     pk = [] if a.auto_only else corrected_packages(work, off)
@@ -127,7 +181,7 @@ def main():
     corr_sel = [(p, r) for p, r in corr_sel if len(r)]
     n_corr = sum(len(r) for _, r in corr_sel)
     if len(auto_sel) + n_corr == 0:
-        raise SystemExit(f'no cell has its centroid in the box {a.box}: check the numbers (z, y, x in voxels of the scan)')
+        raise SystemExit(f'no cell has its centroid in the {what}: check the numbers (z, y, x in voxels of the scan)')
     if len(auto_sel) + n_corr > 65535:
         raise SystemExit(f'{len(auto_sel) + n_corr} cells: more than a 16-bit label stack holds; use a smaller box')
     # ---- the stack box: around every selected cell, so that no cell is cut (scan coordinates)
@@ -196,12 +250,13 @@ def main():
     front = ['local_label', 'region', 'label', 'source', 'package', 'excluded']
     rows = rows[front + [c for c in rows.columns if c not in front]]
     rows.to_csv(os.path.join(out, f'{name}_cells.csv'), index=False)
-    flag = lambda c: int(rows[c].fillna(False).astype(bool).sum()) if c in rows else 0
-    info = dict(region=name, box_zyx=a.box, rule='cells whose centroid lies in the box; whole cells', run=os.path.abspath(work), scan=m['input'],
+    flag = lambda c: int(rows[c].eq(True).sum()) if c in rows else 0
+    info = dict(region=name, box_zyx=a.box, turned=None if turned is None else dict(axis=turned['axis'], angle=turned['angle'], size=turned['size'], polygon=np.round(turned['polygon'], 2).tolist()),
+                rule='cells whose centroid lies in the box; whole cells', run=os.path.abspath(work), scan=m['input'],
                 cells=int(len(rows)), cells_automatic=int((rows.source == 'automatic').sum()), cells_corrected=int((rows.source == 'corrected').sum()),
                 packages_with_corrections=[p['name'] for p in pk], stack_origin_zyx_in_scan=[s[0] for s in sb], stack_shape_zyx=list(local.shape),
                 voxel_size_um=vs, oversize=flag('oversize'), dark_cell=flag('dark_cell'), edge_cut=flag('edge_cut'), region_rim=flag('region_rim'),
-                excluded=flag('excluded'), evidence_tier={str(k): int(v) for k, v in rows.evidence_tier.value_counts(dropna=False).sort_index().items()},
+                excluded=flag('excluded'), evidence_tier={('none' if pd.isna(k) else str(int(k))): int(v) for k, v in rows.evidence_tier.value_counts(dropna=False).sort_index().items()},
                 cells_whole_in_stack=whole, signal=signal, made=time.strftime('%Y-%m-%d %H:%M:%S'))
     json.dump(info, open(os.path.join(out, 'region.json'), 'w'), indent=1)
     if os.path.exists(os.path.join(HERE, 'COLUMNS.md')):
@@ -211,7 +266,7 @@ def main():
 
 Cells of the region `{name}`, cut out of a finished segmentation run for analysis.
 
-- **Box** (z, y, x in voxels of the scan): `{a.box}`
+- **Box** (z, y, x in voxels of the scan): {('`' + a.box + '`') if turned is None else what}
 - **Rule:** every cell whose centroid lies in the box belongs to the region, as a whole cell. Nothing is cut at the box,
   so cells stick out of it at the sides.
 - **Cells:** {info['cells']} ({info['cells_automatic']} automatic, {info['cells_corrected']} corrected by hand)
@@ -248,7 +303,7 @@ The two stacks have the same size ({local.shape[0]} x {local.shape[1]} x {local.
             tabs.append(pd.read_csv(p, low_memory=False))
     pd.DataFrame(ix).to_csv(os.path.join(rd, 'index.csv'), index=False)
     pd.concat(tabs, ignore_index=True).to_csv(os.path.join(rd, 'cells_all_regions.csv'), index=False)
-    line = time.strftime('%Y-%m-%d %H:%M:%S ') + (f's10 region {name}: box {a.box} -> {out}; {info["cells"]} cells ({info["cells_corrected"]} corrected by hand, '
+    line = time.strftime('%Y-%m-%d %H:%M:%S ') + (f's10 region {name}: {what} -> {out}; {info["cells"]} cells ({info["cells_corrected"]} corrected by hand, '
                                                    f'packages with corrections {info["packages_with_corrections"]}); stack {list(local.shape)} at {info["stack_origin_zyx_in_scan"]}; '
                                                    f'whole in the stack {whole} of {len(rows)}; signal {signal}')
     print(line, flush=True)
